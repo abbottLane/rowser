@@ -1,0 +1,2247 @@
+use cef::*;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Arc, Mutex};
+
+use super::handlers::{ChromeRole, ChromeUiClient, WebTabClient};
+use super::pip::{
+    MSG_PIP_CSS_ENTER, MSG_PIP_CSS_EXIT, MSG_PIP_PAUSE, MSG_PIP_TOGGLE_PLAY, MSG_PROBE_VIDEO,
+    PIP_BAR_URL, PipBarViewDelegate, clamp_pip_position, pip_clamped_size, pip_corner_position,
+};
+use super::window::{
+    CHROME_BG_COLOR, EmptyPanelDelegate, TabBrowserViewDelegate, open_alloy_popup_url,
+};
+use crate::audio::AudioVisualizerEngine;
+use crate::model::persistence::{AsyncPersistenceWorker, WorkspacePersistence};
+use crate::model::store::{WorkspaceStore, normalize_url_input};
+use crate::model::{NEWTAB_URL, PipState, SETTINGS_URL, TabRuntimeInfo, UiCommand};
+
+pub const SIDEBAR_URL: &str = "rowser://ui/sidebar.html";
+pub const TOOLBAR_URL: &str = "rowser://ui/toolbar.html";
+
+/// Subtle neon-slate frame border around the floating Window-in-Window Mini Deck.
+const PIP_FRAME_COLOR: u32 = 0xFF00_B8CC;
+
+struct LiveTab {
+    browser_view: BrowserView,
+    browser: Option<Browser>,
+    runtime: TabRuntimeInfo,
+}
+
+struct PipOverlay {
+    tab_id: String,
+    container_panel: Panel,
+    content_panel: Panel,
+    bar_browser: Option<Browser>,
+    overlay: OverlayController,
+    video_focus: bool,
+    custom_pos: Option<Point>,
+    drag_origin: Option<Point>,
+}
+
+pub struct BrowserController {
+    store: WorkspaceStore,
+    persist_worker: AsyncPersistenceWorker,
+    window: Option<Window>,
+    sidebar_view: Option<BrowserView>,
+    toolbar_view: Option<BrowserView>,
+    content_panel: Option<Panel>,
+    sidebar_browser: Option<Browser>,
+    toolbar_browser: Option<Browser>,
+    live_tabs: HashMap<String, LiveTab>,
+    closing_views: HashMap<i32, BrowserView>,
+    closing_overlays: HashMap<i32, OverlayController>,
+    visible_tab_id: Option<String>,
+    pip: Option<PipOverlay>,
+    last_custom_pip_pos: Option<Point>,
+    open_browser_ids: HashSet<i32>,
+    sidebar_width_shared: Arc<AtomicI32>,
+    sidebar_collapsed_shared: Arc<AtomicBool>,
+    sync_scheduled: Arc<AtomicBool>,
+    last_synced_json: String,
+    is_closing: bool,
+    initial_cli_url: Option<String>,
+    devtools_port: u16,
+    audio: Arc<AudioVisualizerEngine>,
+    last_audio_active: bool,
+    last_audio_meta: (String, String),
+}
+
+impl BrowserController {
+    pub fn new(
+        persistence: WorkspacePersistence,
+        initial_cli_url: Option<String>,
+        devtools_port: u16,
+    ) -> Arc<Mutex<Self>> {
+        let store = persistence.load();
+        let sidebar_width = store.state.sidebar_width;
+        let sidebar_collapsed = store.state.sidebar_collapsed;
+        let persist_worker = AsyncPersistenceWorker::spawn(persistence);
+
+        Arc::new(Mutex::new(Self {
+            store,
+            persist_worker,
+            window: None,
+            sidebar_view: None,
+            toolbar_view: None,
+            content_panel: None,
+            sidebar_browser: None,
+            toolbar_browser: None,
+            live_tabs: HashMap::new(),
+            closing_views: HashMap::new(),
+            closing_overlays: HashMap::new(),
+            visible_tab_id: None,
+            pip: None,
+            last_custom_pip_pos: None,
+            open_browser_ids: HashSet::new(),
+            sidebar_width_shared: Arc::new(AtomicI32::new(sidebar_width)),
+            sidebar_collapsed_shared: Arc::new(AtomicBool::new(sidebar_collapsed)),
+            sync_scheduled: Arc::new(AtomicBool::new(false)),
+            last_synced_json: String::new(),
+            is_closing: false,
+            initial_cli_url,
+            devtools_port,
+            audio: AudioVisualizerEngine::start(),
+            last_audio_active: false,
+            last_audio_meta: (String::new(), String::new()),
+        }))
+    }
+
+    pub fn sidebar_width_shared(&self) -> Arc<AtomicI32> {
+        self.sidebar_width_shared.clone()
+    }
+
+    pub fn sidebar_collapsed_shared(&self) -> Arc<AtomicBool> {
+        self.sidebar_collapsed_shared.clone()
+    }
+
+    pub fn is_sidebar_collapsed(&self) -> bool {
+        self.store.state.sidebar_collapsed
+    }
+
+    fn schedule_persist_locked(&self) {
+        self.persist_worker.schedule(self.store.state.clone());
+    }
+
+    fn build_pip_state_locked(&self) -> PipState {
+        let Some(pip) = &self.pip else {
+            return PipState {
+                tab_id: None,
+                title: String::new(),
+                host: String::new(),
+                muted: false,
+                video_focus: true,
+                corner: self.store.state.pip_corner.clone(),
+                size: self.store.state.pip_size.clone(),
+            };
+        };
+        let (title, url) = self
+            .store
+            .tab(&pip.tab_id)
+            .map(|t| (t.title.clone(), t.url.clone()))
+            .unwrap_or_default();
+        let host = extract_host_display(&url);
+        let muted = self
+            .live_tabs
+            .get(&pip.tab_id)
+            .and_then(|lt| lt.browser.as_ref())
+            .and_then(|b| b.host())
+            .is_some_and(|h| h.is_audio_muted() != 0);
+
+        PipState {
+            tab_id: Some(pip.tab_id.clone()),
+            title,
+            host,
+            muted,
+            video_focus: pip.video_focus,
+            corner: self.store.state.pip_corner.clone(),
+            size: self.store.state.pip_size.clone(),
+        }
+    }
+
+    fn build_snapshot_json_locked(&self) -> String {
+        let mut runtime_map: HashMap<String, TabRuntimeInfo> =
+            HashMap::with_capacity(self.store.state.tabs.len());
+        for tab in &self.store.state.tabs {
+            let info = self
+                .live_tabs
+                .get(&tab.id)
+                .map(|lt| lt.runtime.clone())
+                .unwrap_or(TabRuntimeInfo {
+                    loaded: false,
+                    is_loading: false,
+                    can_go_back: false,
+                    can_go_forward: false,
+                });
+            runtime_map.insert(tab.id.clone(), info);
+        }
+        let status = match self.persist_worker.status_str() {
+            "error" => "error",
+            _ => "saved",
+        };
+        let pip_state = self.build_pip_state_locked();
+        let snap = self.store.snapshot(&runtime_map, status, pip_state);
+        serde_json::to_string(&snap).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    fn collect_sync_targets_locked(&mut self, force: bool) -> Option<(String, Vec<Browser>)> {
+        let json = self.build_snapshot_json_locked();
+        if !force && json == self.last_synced_json {
+            return None;
+        }
+        self.last_synced_json = json.clone();
+
+        let mut targets = Vec::with_capacity(4);
+        if !self.store.state.sidebar_collapsed
+            && let Some(b) = &self.sidebar_browser
+        {
+            targets.push(b.clone());
+        }
+        if let Some(b) = &self.toolbar_browser {
+            targets.push(b.clone());
+        }
+        if let Some(pip) = &self.pip
+            && let Some(b) = &pip.bar_browser
+        {
+            targets.push(b.clone());
+        }
+        if let Some(active_id) = &self.store.state.active_tab_id
+            && self
+                .store
+                .tab(active_id)
+                .is_some_and(|t| t.url.starts_with("rowser://"))
+            && let Some(live) = self.live_tabs.get(active_id)
+            && let Some(b) = &live.browser
+        {
+            targets.push(b.clone());
+        }
+        Some((json, targets))
+    }
+
+    /// Attaches the newly created top-level Views to the controller and opens the active tab.
+    pub fn attach_window(
+        this: &Arc<Mutex<Self>>,
+        window: Window,
+        sidebar_view: BrowserView,
+        toolbar_view: BrowserView,
+        content_panel: Panel,
+    ) {
+        let active_tab_id = {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            ctrl.window = Some(window);
+            ctrl.sidebar_view = Some(sidebar_view);
+            ctrl.toolbar_view = Some(toolbar_view);
+            ctrl.content_panel = Some(content_panel);
+
+            if let Some(cli_url) = ctrl.initial_cli_url.take() {
+                let normalized =
+                    normalize_url_input(&cli_url, &ctrl.store.state.search_engine_template);
+                let tab = ctrl.store.create_tab(Some(normalized), None, true);
+                ctrl.schedule_persist_locked();
+                Some(tab.id)
+            } else {
+                ctrl.schedule_persist_locked();
+                ctrl.store.state.active_tab_id.clone()
+            }
+        };
+
+        if let Some(tab_id) = active_tab_id {
+            Self::show_or_spawn_tab_on_ui(this, &tab_id, true);
+        }
+        Self::sync_ui_on_ui(this, true);
+        Self::schedule_audio_tick(this, 120);
+    }
+
+    pub fn on_window_destroyed(this: &Arc<Mutex<Self>>) {
+        let audio = {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            let latest = ctrl.store.state.clone();
+            ctrl.persist_worker.flush_blocking(&latest);
+            ctrl.pip = None;
+            ctrl.window = None;
+            ctrl.sidebar_view = None;
+            ctrl.toolbar_view = None;
+            ctrl.content_panel = None;
+            ctrl.live_tabs.clear();
+            ctrl.closing_views.clear();
+            ctrl.closing_overlays.clear();
+            ctrl.visible_tab_id = None;
+            ctrl.sidebar_browser = None;
+            ctrl.toolbar_browser = None;
+            ctrl.audio.clone()
+        };
+        audio.stop();
+    }
+
+    pub fn on_window_bounds_changed(this: &Arc<Mutex<Self>>) {
+        Self::refresh_pip_insets_on_ui(this);
+    }
+
+    pub fn handle_window_close_request(this: &Arc<Mutex<Self>>) -> i32 {
+        let (browsers_to_close, overlay_to_destroy) = {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            let latest = ctrl.store.state.clone();
+            ctrl.persist_worker.flush_blocking(&latest);
+
+            if ctrl.open_browser_ids.is_empty() {
+                return 1;
+            }
+            if ctrl.is_closing {
+                return 0;
+            }
+            ctrl.is_closing = true;
+            let mut list = Vec::with_capacity(ctrl.live_tabs.len() + 3);
+            for lt in ctrl.live_tabs.values() {
+                if let Some(b) = &lt.browser {
+                    list.push(b.clone());
+                }
+            }
+            let overlay = if let Some(pip) = ctrl.pip.take() {
+                if let Some(b) = pip.bar_browser {
+                    let bar_id = b.identifier();
+                    list.push(b);
+                    ctrl.closing_overlays.insert(bar_id, pip.overlay);
+                    None
+                } else {
+                    Some(pip.overlay)
+                }
+            } else {
+                None
+            };
+            if let Some(b) = &ctrl.sidebar_browser {
+                list.push(b.clone());
+            }
+            if let Some(b) = &ctrl.toolbar_browser {
+                list.push(b.clone());
+            }
+            (list, overlay)
+        };
+
+        if let Some(overlay) = overlay_to_destroy {
+            overlay.destroy();
+        }
+        for browser in browsers_to_close {
+            if let Some(host) = browser.host() {
+                host.close_browser(1);
+            }
+        }
+        0
+    }
+
+    pub fn on_chrome_browser_created(
+        this: &Arc<Mutex<Self>>,
+        role: ChromeRole,
+        browser: Browser,
+    ) {
+        let hide_sidebar = {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            ctrl.open_browser_ids.insert(browser.identifier());
+            match role {
+                ChromeRole::Sidebar => {
+                    ctrl.sidebar_browser = Some(browser.clone());
+                    ctrl.store.state.sidebar_collapsed
+                }
+                ChromeRole::Toolbar => {
+                    ctrl.toolbar_browser = Some(browser.clone());
+                    false
+                }
+                ChromeRole::PipBar => {
+                    if let Some(pip) = &mut ctrl.pip {
+                        pip.bar_browser = Some(browser.clone());
+                    }
+                    false
+                }
+            }
+        };
+        if hide_sidebar && let Some(host) = browser.host() {
+            host.was_hidden(1);
+        }
+    }
+
+    pub fn on_tab_browser_created(
+        this: &Arc<Mutex<Self>>,
+        tab_id: &str,
+        browser: Browser,
+    ) {
+        let (should_hide, orphaned) = {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            ctrl.open_browser_ids.insert(browser.identifier());
+            if let Some(live) = ctrl.live_tabs.get_mut(tab_id) {
+                live.browser = Some(browser.clone());
+                live.runtime.loaded = true;
+                let is_visible_main = ctrl.visible_tab_id.as_deref() == Some(tab_id);
+                let is_pip = ctrl
+                    .pip
+                    .as_ref()
+                    .is_some_and(|p| p.tab_id.as_str() == tab_id);
+                (!is_visible_main && !is_pip, false)
+            } else {
+                (false, true)
+            }
+        };
+        if orphaned {
+            if let Some(host) = browser.host() {
+                host.close_browser(1);
+            }
+        } else if should_hide && let Some(host) = browser.host() {
+            host.was_hidden(1);
+        }
+    }
+
+    pub fn on_browser_before_close(this: &Arc<Mutex<Self>>, browser_id: i32) {
+        let (closing_view, content_panel, closing_overlay, should_quit) = {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            ctrl.open_browser_ids.remove(&browser_id);
+            if ctrl
+                .sidebar_browser
+                .as_ref()
+                .is_some_and(|b| b.identifier() == browser_id)
+            {
+                ctrl.sidebar_browser = None;
+            }
+            if ctrl
+                .toolbar_browser
+                .as_ref()
+                .is_some_and(|b| b.identifier() == browser_id)
+            {
+                ctrl.toolbar_browser = None;
+            }
+            if let Some(pip) = &mut ctrl.pip
+                && pip
+                    .bar_browser
+                    .as_ref()
+                    .is_some_and(|b| b.identifier() == browser_id)
+            {
+                pip.bar_browser = None;
+            }
+            for live in ctrl.live_tabs.values_mut() {
+                if live
+                    .browser
+                    .as_ref()
+                    .is_some_and(|b| b.identifier() == browser_id)
+                {
+                    live.browser = None;
+                }
+            }
+            let view = ctrl.closing_views.remove(&browser_id);
+            let panel = if view.is_some() {
+                ctrl.content_panel.clone()
+            } else {
+                None
+            };
+            let overlay = ctrl.closing_overlays.remove(&browser_id);
+            let quit = ctrl.is_closing && ctrl.open_browser_ids.is_empty();
+            (view, panel, overlay, quit)
+        };
+
+        // Safe to detach BrowserView and destroy PiP overlay now that Chromium has
+        // finished tearing down WebContents for this browser_id.
+        if let (Some(bv), Some(panel)) = (closing_view, content_panel) {
+            let mut view = View::from(&bv);
+            panel.remove_child_view(Some(&mut view));
+        }
+        if let Some(overlay) = closing_overlay {
+            overlay.destroy();
+        }
+
+        if should_quit {
+            quit_message_loop();
+        }
+    }
+
+    pub fn on_tab_title_change(this: &Arc<Mutex<Self>>, tab_id: &str, title: String) {
+        let (changed, window_title) = {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            let changed = ctrl.store.update_tab_title(tab_id, title.clone());
+            if changed {
+                ctrl.schedule_persist_locked();
+            }
+            let win_title = if ctrl.store.state.active_tab_id.as_deref() == Some(tab_id) {
+                let formatted = if title.ends_with("— Rowser") || title == "Rowser" {
+                    title.clone()
+                } else {
+                    format!("{title} — Rowser")
+                };
+                ctrl.window.clone().map(|w| (w, formatted))
+            } else {
+                None
+            };
+            (changed, win_title)
+        };
+
+        if let Some((window, formatted)) = window_title {
+            let t = CefString::from(formatted.as_str());
+            window.set_title(Some(&t));
+        }
+        if changed {
+            Self::post_sync_ui(this);
+        }
+    }
+
+    pub fn on_tab_address_change(this: &Arc<Mutex<Self>>, tab_id: &str, url: String) {
+        let changed = {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            let changed = ctrl.store.update_tab_url(tab_id, url);
+            if changed {
+                ctrl.schedule_persist_locked();
+            }
+            changed
+        };
+        if changed {
+            Self::post_sync_ui(this);
+        }
+    }
+
+    pub fn on_tab_favicon_change(
+        this: &Arc<Mutex<Self>>,
+        tab_id: &str,
+        favicon_url: Option<String>,
+    ) {
+        let changed = {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            let changed = ctrl.store.update_tab_favicon(tab_id, favicon_url);
+            if changed {
+                ctrl.schedule_persist_locked();
+            }
+            changed
+        };
+        if changed {
+            Self::post_sync_ui(this);
+        }
+    }
+
+    pub fn on_tab_loading_state(
+        this: &Arc<Mutex<Self>>,
+        tab_id: &str,
+        is_loading: bool,
+        can_go_back: bool,
+        can_go_forward: bool,
+    ) {
+        let changed = {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            if let Some(live) = ctrl.live_tabs.get_mut(tab_id) {
+                let prev = live.runtime.clone();
+                live.runtime.loaded = true;
+                live.runtime.is_loading = is_loading;
+                live.runtime.can_go_back = can_go_back;
+                live.runtime.can_go_forward = can_go_forward;
+                live.runtime != prev
+            } else {
+                false
+            }
+        };
+        if changed {
+            Self::post_sync_ui(this);
+        }
+    }
+
+    // ========================================================================
+    // UI-Thread Task Posting Helpers (Coalesced)
+    // ========================================================================
+
+    pub fn post_command(this: &Arc<Mutex<Self>>, cmd: UiCommand) {
+        if currently_on(ThreadId::UI) != 0 {
+            Self::execute_command_on_ui(this, cmd);
+        } else {
+            let mut task =
+                DispatchCommandTask::new(this.clone(), Arc::new(Mutex::new(Some(cmd))));
+            post_task(ThreadId::UI, Some(&mut task));
+        }
+    }
+
+    pub fn post_sync_ui(this: &Arc<Mutex<Self>>) {
+        let flag = {
+            let ctrl = this.lock().expect("controller lock poisoned");
+            ctrl.sync_scheduled.clone()
+        };
+        if !flag.swap(true, Ordering::AcqRel) {
+            let mut task = SyncUiTask::new(this.clone(), flag, false);
+            post_task(ThreadId::UI, Some(&mut task));
+        }
+    }
+
+    pub fn post_force_sync_ui(this: &Arc<Mutex<Self>>) {
+        let flag = {
+            let ctrl = this.lock().expect("controller lock poisoned");
+            ctrl.sync_scheduled.clone()
+        };
+        let mut task = SyncUiTask::new(this.clone(), flag, true);
+        post_task(ThreadId::UI, Some(&mut task));
+    }
+
+    pub fn post_video_probe_result(
+        this: &Arc<Mutex<Self>>,
+        tab_id: String,
+        playing: bool,
+    ) {
+        if currently_on(ThreadId::UI) != 0 {
+            Self::handle_video_probe_result_on_ui(this, &tab_id, playing);
+        } else {
+            let mut task = VideoProbeResultTask::new(this.clone(), tab_id, playing);
+            post_task(ThreadId::UI, Some(&mut task));
+        }
+    }
+
+    pub fn post_open_popup_as_tab(
+        this: &Arc<Mutex<Self>>,
+        source_tab_id: String,
+        url: String,
+    ) {
+        let folder_id = {
+            let ctrl = this.lock().expect("controller lock poisoned");
+            ctrl.store
+                .tab(&source_tab_id)
+                .and_then(|t| t.folder_id.clone())
+        };
+        Self::post_command(
+            this,
+            UiCommand::CreateTab {
+                url: Some(url),
+                folder_id,
+                activate: Some(true),
+            },
+        );
+    }
+
+    pub fn post_shortcut_new_tab(this: &Arc<Mutex<Self>>) {
+        let folder_id = {
+            let ctrl = this.lock().expect("controller lock poisoned");
+            ctrl.store.active_tab().and_then(|t| t.folder_id.clone())
+        };
+        Self::post_command(
+            this,
+            UiCommand::CreateTab {
+                url: None,
+                folder_id,
+                activate: Some(true),
+            },
+        );
+    }
+
+    pub fn post_shortcut_close_active_tab(this: &Arc<Mutex<Self>>) {
+        let active = {
+            let ctrl = this.lock().expect("controller lock poisoned");
+            ctrl.store.state.active_tab_id.clone()
+        };
+        if let Some(tab_id) = active {
+            Self::post_command(this, UiCommand::CloseTab { tab_id });
+        }
+    }
+
+    pub fn post_shortcut_toggle_pip(this: &Arc<Mutex<Self>>) {
+        let cmd = {
+            let ctrl = this.lock().expect("controller lock poisoned");
+            if ctrl.pip.is_some() {
+                UiCommand::ExitPip { activate: true }
+            } else {
+                UiCommand::EnterPip { tab_id: None }
+            }
+        };
+        Self::post_command(this, cmd);
+    }
+
+    pub fn post_cycle_tab(this: &Arc<Mutex<Self>>, forward: bool) {
+        let next = {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            ctrl.store.cycle_active_tab(forward)
+        };
+        if let Some(tab_id) = next {
+            Self::post_command(this, UiCommand::ActivateTab { tab_id });
+        }
+    }
+
+    pub fn post_focus_new_folder(this: &Arc<Mutex<Self>>) {
+        if currently_on(ThreadId::UI) != 0 {
+            Self::focus_new_folder_on_ui(this);
+        } else {
+            let mut task = FocusNewFolderTask::new(this.clone());
+            post_task(ThreadId::UI, Some(&mut task));
+        }
+    }
+
+    fn focus_new_folder_on_ui(this: &Arc<Mutex<Self>>) {
+        let was_collapsed = {
+            let ctrl = this.lock().expect("controller lock poisoned");
+            ctrl.store.state.sidebar_collapsed
+        };
+        if was_collapsed {
+            Self::execute_command_on_ui(this, UiCommand::ToggleSidebar);
+        }
+        let (sidebar_view, sidebar_browser) = {
+            let ctrl = this.lock().expect("controller lock poisoned");
+            (ctrl.sidebar_view.clone(), ctrl.sidebar_browser.clone())
+        };
+        if let Some(sv) = sidebar_view {
+            sv.request_focus();
+        }
+        if let Some(sb) = sidebar_browser
+            && let Some(frame) = sb.main_frame()
+        {
+            let js = CefString::from("window.__rowserNewFolder && window.__rowserNewFolder();");
+            let src = CefString::from("rowser://internal");
+            frame.execute_java_script(Some(&js), Some(&src), 0);
+        }
+    }
+
+    // ========================================================================
+    // Core Command Execution (always on ThreadId::UI)
+    // ========================================================================
+
+    pub fn execute_command_on_ui(this: &Arc<Mutex<Self>>, cmd: UiCommand) {
+        debug_assert_ne!(currently_on(ThreadId::UI), 0);
+
+        match cmd {
+            UiCommand::RequestState => {
+                Self::sync_ui_on_ui(this, true);
+            }
+
+            UiCommand::CreateTab {
+                url,
+                folder_id,
+                activate,
+            } => {
+                let should_activate = activate.unwrap_or(true);
+                let created = {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    let resolved_url = url.map(|u| {
+                        normalize_url_input(&u, &ctrl.store.state.search_engine_template)
+                    });
+                    let tab = ctrl
+                        .store
+                        .create_tab(resolved_url, folder_id, should_activate);
+                    ctrl.schedule_persist_locked();
+                    tab
+                };
+
+                if should_activate {
+                    Self::show_or_spawn_tab_on_ui(this, &created.id, true);
+                } else {
+                    Self::spawn_background_tab_on_ui(this, &created.id);
+                }
+                Self::sync_ui_on_ui(this, false);
+            }
+
+            UiCommand::ActivateTab { tab_id } => {
+                let valid = {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    let ok = ctrl.store.activate_tab(&tab_id);
+                    if ok {
+                        ctrl.schedule_persist_locked();
+                    }
+                    ok
+                };
+                if valid {
+                    Self::show_or_spawn_tab_on_ui(this, &tab_id, true);
+                    Self::sync_ui_on_ui(this, true);
+                }
+            }
+
+            UiCommand::CloseTab { tab_id } => {
+                let is_pip_tab = {
+                    let ctrl = this.lock().expect("controller lock poisoned");
+                    ctrl.pip
+                        .as_ref()
+                        .is_some_and(|p| p.tab_id.as_str() == tab_id.as_str())
+                };
+                if is_pip_tab {
+                    Self::exit_pip_on_ui(this, false);
+                }
+
+                let (new_active, closed_ids) = {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    let res = ctrl.store.close_tab(&tab_id);
+                    ctrl.schedule_persist_locked();
+                    let ids = if res.closed_tab.is_some() {
+                        vec![tab_id]
+                    } else {
+                        Vec::new()
+                    };
+                    (res.new_active_tab_id, ids)
+                };
+
+                Self::destroy_live_tabs_on_ui(this, &closed_ids);
+                if let Some(active_id) = new_active {
+                    Self::show_or_spawn_tab_on_ui(this, &active_id, true);
+                }
+                Self::sync_ui_on_ui(this, false);
+            }
+
+            UiCommand::DuplicateTab { tab_id } => {
+                let dup = {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    let tab = ctrl.store.duplicate_tab(&tab_id);
+                    if tab.is_some() {
+                        ctrl.schedule_persist_locked();
+                    }
+                    tab
+                };
+                if let Some(tab) = dup {
+                    Self::show_or_spawn_tab_on_ui(this, &tab.id, true);
+                    Self::sync_ui_on_ui(this, false);
+                }
+            }
+
+            UiCommand::ReopenClosedTab => {
+                let reopened = {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    let tab = ctrl.store.reopen_closed_tab();
+                    if tab.is_some() {
+                        ctrl.schedule_persist_locked();
+                    }
+                    tab
+                };
+                if let Some(tab) = reopened {
+                    Self::show_or_spawn_tab_on_ui(this, &tab.id, true);
+                    Self::sync_ui_on_ui(this, false);
+                }
+            }
+
+            UiCommand::PinTab { tab_id, pinned } => {
+                {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    if ctrl.store.pin_tab(&tab_id, pinned) {
+                        ctrl.schedule_persist_locked();
+                    }
+                }
+                Self::sync_ui_on_ui(this, false);
+            }
+
+            UiCommand::MoveTab {
+                tab_id,
+                folder_id,
+                target_index,
+            } => {
+                {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    if ctrl.store.move_tab(&tab_id, folder_id, target_index) {
+                        ctrl.schedule_persist_locked();
+                    }
+                }
+                Self::sync_ui_on_ui(this, false);
+            }
+
+            UiCommand::Navigate { tab_id, input } => {
+                let (resolved_tab_id, target_url, existing_browser) = {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    let tid = tab_id.or_else(|| ctrl.store.state.active_tab_id.clone());
+                    let Some(tid) = tid else {
+                        return;
+                    };
+                    let url = normalize_url_input(&input, &ctrl.store.state.search_engine_template);
+                    ctrl.store.update_tab_url(&tid, url.clone());
+                    ctrl.store.activate_tab(&tid);
+                    ctrl.schedule_persist_locked();
+                    let browser = ctrl.live_tabs.get(&tid).and_then(|lt| lt.browser.clone());
+                    (tid, url, browser)
+                };
+
+                if let Some(browser) = existing_browser {
+                    Self::show_or_spawn_tab_on_ui(this, &resolved_tab_id, true);
+                    if let Some(frame) = browser.main_frame() {
+                        let u = CefString::from(target_url.as_str());
+                        frame.load_url(Some(&u));
+                    }
+                } else {
+                    Self::show_or_spawn_tab_on_ui(this, &resolved_tab_id, true);
+                }
+                Self::sync_ui_on_ui(this, false);
+            }
+
+            UiCommand::GoBack => {
+                if let Some(b) = Self::active_live_browser(this) {
+                    b.go_back();
+                }
+            }
+
+            UiCommand::GoForward => {
+                if let Some(b) = Self::active_live_browser(this) {
+                    b.go_forward();
+                }
+            }
+
+            UiCommand::Reload => {
+                if let Some(b) = Self::active_live_browser(this) {
+                    b.reload();
+                }
+            }
+
+            UiCommand::StopLoading => {
+                if let Some(b) = Self::active_live_browser(this) {
+                    b.stop_load();
+                }
+            }
+
+            UiCommand::CreateFolder {
+                name,
+                color,
+                parent_id,
+            } => {
+                {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    ctrl.store.create_folder(name, color, parent_id);
+                    ctrl.schedule_persist_locked();
+                }
+                Self::sync_ui_on_ui(this, false);
+            }
+
+            UiCommand::RenameFolder { folder_id, name } => {
+                {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    if ctrl.store.rename_folder(&folder_id, name) {
+                        ctrl.schedule_persist_locked();
+                    }
+                }
+                Self::sync_ui_on_ui(this, false);
+            }
+
+            UiCommand::SetFolderColor { folder_id, color } => {
+                {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    if ctrl.store.set_folder_color(&folder_id, color) {
+                        ctrl.schedule_persist_locked();
+                    }
+                }
+                Self::sync_ui_on_ui(this, false);
+            }
+
+            UiCommand::ToggleFolderCollapsed { folder_id } => {
+                {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    if ctrl.store.toggle_folder_collapsed(&folder_id) {
+                        ctrl.schedule_persist_locked();
+                    }
+                }
+                Self::sync_ui_on_ui(this, false);
+            }
+
+            UiCommand::MoveFolder {
+                folder_id,
+                parent_id,
+                target_index,
+            } => {
+                {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    if ctrl.store.move_folder(&folder_id, parent_id, target_index) {
+                        ctrl.schedule_persist_locked();
+                    }
+                }
+                Self::sync_ui_on_ui(this, false);
+            }
+
+            UiCommand::DeleteFolder {
+                folder_id,
+                close_tabs,
+            } => {
+                let (closed_ids, new_active, pip_in_closed) = {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    let closed = ctrl.store.delete_folder(&folder_id, close_tabs);
+                    ctrl.schedule_persist_locked();
+                    let pip_hit = ctrl
+                        .pip
+                        .as_ref()
+                        .is_some_and(|p| closed.iter().any(|id| id == &p.tab_id));
+                    (closed, ctrl.store.state.active_tab_id.clone(), pip_hit)
+                };
+                if pip_in_closed {
+                    Self::exit_pip_on_ui(this, false);
+                }
+                if !closed_ids.is_empty() {
+                    Self::destroy_live_tabs_on_ui(this, &closed_ids);
+                    if let Some(active_id) = new_active {
+                        Self::show_or_spawn_tab_on_ui(this, &active_id, true);
+                    }
+                }
+                Self::sync_ui_on_ui(this, false);
+            }
+
+            UiCommand::ToggleSidebar => {
+                let (collapsed, sidebar_view, sidebar_browser, window) = {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    let collapsed = ctrl.store.toggle_sidebar();
+                    ctrl.sidebar_collapsed_shared
+                        .store(collapsed, Ordering::Relaxed);
+                    ctrl.schedule_persist_locked();
+                    (
+                        collapsed,
+                        ctrl.sidebar_view.clone(),
+                        ctrl.sidebar_browser.clone(),
+                        ctrl.window.clone(),
+                    )
+                };
+                if let Some(sv) = sidebar_view {
+                    sv.set_visible(if collapsed { 0 } else { 1 });
+                    sv.invalidate_layout();
+                }
+                if let Some(sb) = sidebar_browser
+                    && let Some(host) = sb.host()
+                {
+                    host.was_hidden(if collapsed { 1 } else { 0 });
+                }
+                if let Some(win) = window {
+                    win.layout();
+                }
+                Self::refresh_pip_insets_on_ui(this);
+                Self::sync_ui_on_ui(this, !collapsed);
+            }
+
+            UiCommand::SetSidebarWidth { width } => {
+                let (sidebar_view, window) = {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    let clamped = ctrl.store.set_sidebar_width(width);
+                    ctrl.sidebar_width_shared.store(clamped, Ordering::Relaxed);
+                    ctrl.schedule_persist_locked();
+                    (ctrl.sidebar_view.clone(), ctrl.window.clone())
+                };
+                if let Some(sv) = sidebar_view {
+                    sv.invalidate_layout();
+                }
+                if let Some(win) = window {
+                    win.layout();
+                }
+                Self::refresh_pip_insets_on_ui(this);
+                Self::sync_ui_on_ui(this, false);
+            }
+
+            UiCommand::OpenDevtools => {
+                let (port, active_url, active_title) = {
+                    let ctrl = this.lock().expect("controller lock poisoned");
+                    let tab = ctrl.store.active_tab();
+                    (
+                        ctrl.devtools_port,
+                        tab.map(|t| t.url.clone()).unwrap_or_default(),
+                        tab.map(|t| t.title.clone()).unwrap_or_default(),
+                    )
+                };
+                // Resolve exact inspector target URL off the UI thread so the browser never
+                // stalls or triggers CEF's Wayland Alloy ChromeBrowserWidget::Init crash.
+                let this_clone = this.clone();
+                std::thread::spawn(move || {
+                    let inspector_url = resolve_devtools_inspector_url(port, &active_url)
+                        .unwrap_or_else(|| format!("http://127.0.0.1:{port}"));
+                    let title = if active_title.is_empty() {
+                        "Rowser DevTools".to_string()
+                    } else {
+                        format!("DevTools — {active_title}")
+                    };
+                    let mut task = OpenPopupUrlTask::new(inspector_url, title, 1120, 740);
+                    post_task(ThreadId::UI, Some(&mut task));
+                    let _ = this_clone;
+                });
+            }
+
+            UiCommand::FocusOmnibox => {
+                let (toolbar_view, toolbar_browser) = {
+                    let ctrl = this.lock().expect("controller lock poisoned");
+                    (ctrl.toolbar_view.clone(), ctrl.toolbar_browser.clone())
+                };
+                if let Some(tv) = toolbar_view {
+                    tv.request_focus();
+                }
+                if let Some(tb) = toolbar_browser
+                    && let Some(frame) = tb.main_frame()
+                {
+                    let js = CefString::from(
+                        "window.__rowserFocusOmnibox && window.__rowserFocusOmnibox();",
+                    );
+                    let src = CefString::from("rowser://internal");
+                    frame.execute_java_script(Some(&js), Some(&src), 0);
+                }
+            }
+
+            UiCommand::SetSkin { skin } => {
+                let changed = {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    let ok = ctrl.store.set_skin(skin);
+                    if ok {
+                        ctrl.schedule_persist_locked();
+                    }
+                    ok
+                };
+                if changed {
+                    Self::sync_ui_on_ui(this, true);
+                }
+            }
+
+            UiCommand::SuspendTab { tab_id } => {
+                let can_suspend = {
+                    let ctrl = this.lock().expect("controller lock poisoned");
+                    let is_active =
+                        ctrl.store.state.active_tab_id.as_deref() == Some(tab_id.as_str());
+                    let is_pip = ctrl
+                        .pip
+                        .as_ref()
+                        .is_some_and(|p| p.tab_id.as_str() == tab_id.as_str());
+                    !is_active && !is_pip && ctrl.live_tabs.contains_key(&tab_id)
+                };
+                if can_suspend {
+                    Self::destroy_live_tabs_on_ui(this, &[tab_id]);
+                    Self::sync_ui_on_ui(this, true);
+                }
+            }
+
+            UiCommand::SuspendInactiveTabs => {
+                let inactive_ids: Vec<String> = {
+                    let ctrl = this.lock().expect("controller lock poisoned");
+                    let active = ctrl.store.state.active_tab_id.as_deref();
+                    let pip_id = ctrl.pip.as_ref().map(|p| p.tab_id.as_str());
+                    ctrl.live_tabs
+                        .keys()
+                        .filter(|id| {
+                            Some(id.as_str()) != active && Some(id.as_str()) != pip_id
+                        })
+                        .cloned()
+                        .collect()
+                };
+                if !inactive_ids.is_empty() {
+                    Self::destroy_live_tabs_on_ui(this, &inactive_ids);
+                    Self::sync_ui_on_ui(this, true);
+                }
+            }
+
+            // ================================================================
+            // Window-in-Window (PiP Mini Deck) Commands
+            // ================================================================
+            UiCommand::ToggleAutoPip => {
+                {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    ctrl.store.toggle_auto_pip();
+                    ctrl.schedule_persist_locked();
+                }
+                Self::sync_ui_on_ui(this, true);
+            }
+
+            UiCommand::EnterPip { tab_id } => {
+                let target_id = {
+                    let ctrl = this.lock().expect("controller lock poisoned");
+                    tab_id.or_else(|| ctrl.store.state.active_tab_id.clone())
+                };
+                if let Some(tid) = target_id {
+                    Self::enter_pip_on_ui(this, &tid, true);
+                }
+            }
+
+            UiCommand::ExitPip { activate } => {
+                Self::exit_pip_on_ui(this, activate);
+                Self::sync_ui_on_ui(this, true);
+            }
+
+            UiCommand::TogglePipMute => {
+                let browser = {
+                    let ctrl = this.lock().expect("controller lock poisoned");
+                    ctrl.pip
+                        .as_ref()
+                        .and_then(|p| ctrl.live_tabs.get(&p.tab_id))
+                        .and_then(|lt| lt.browser.clone())
+                };
+                if let Some(b) = browser
+                    && let Some(host) = b.host()
+                {
+                    let muted = host.is_audio_muted() != 0;
+                    host.set_audio_muted(if muted { 0 } else { 1 });
+                }
+                Self::sync_ui_on_ui(this, true);
+            }
+
+            UiCommand::TogglePipPlayPause => {
+                let browser = {
+                    let ctrl = this.lock().expect("controller lock poisoned");
+                    ctrl.pip
+                        .as_ref()
+                        .and_then(|p| ctrl.live_tabs.get(&p.tab_id))
+                        .and_then(|lt| lt.browser.clone())
+                };
+                if let Some(b) = browser {
+                    send_renderer_signal(&b, MSG_PIP_TOGGLE_PLAY, None);
+                }
+            }
+
+            UiCommand::TogglePipVideoFocus => {
+                let (browser, new_focus) = {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    let (pip_tab_id, focus) = {
+                        let Some(pip) = &mut ctrl.pip else {
+                            return;
+                        };
+                        pip.video_focus = !pip.video_focus;
+                        (pip.tab_id.clone(), pip.video_focus)
+                    };
+                    let b = ctrl
+                        .live_tabs
+                        .get(&pip_tab_id)
+                        .and_then(|lt| lt.browser.clone());
+                    (b, focus)
+                };
+                if let Some(b) = browser {
+                    send_renderer_signal(
+                        &b,
+                        if new_focus {
+                            MSG_PIP_CSS_ENTER
+                        } else {
+                            MSG_PIP_CSS_EXIT
+                        },
+                        None,
+                    );
+                }
+                Self::sync_ui_on_ui(this, true);
+            }
+
+            UiCommand::SetPipCorner { corner } => {
+                let changed = {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    let ok = ctrl.store.set_pip_corner(corner);
+                    if ok {
+                        ctrl.schedule_persist_locked();
+                    }
+                    ok
+                };
+                if changed {
+                    Self::reanchor_pip_corner_on_ui(this);
+                    Self::sync_ui_on_ui(this, true);
+                }
+            }
+
+            UiCommand::SetPipSize { size } => {
+                let changed = {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    let ok = ctrl.store.set_pip_size(size);
+                    if ok {
+                        ctrl.schedule_persist_locked();
+                    }
+                    ok
+                };
+                if changed {
+                    Self::resize_pip_on_ui(this);
+                    Self::sync_ui_on_ui(this, true);
+                }
+            }
+
+            UiCommand::PipDragStart => {
+                let overlay = {
+                    let ctrl = this.lock().expect("controller lock poisoned");
+                    ctrl.pip.as_ref().map(|p| p.overlay.clone())
+                };
+                if let Some(ov) = overlay {
+                    let origin = ov.position();
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    if let Some(pip) = &mut ctrl.pip {
+                        pip.drag_origin = Some(origin);
+                    }
+                }
+            }
+
+            UiCommand::PipDragMove { dx, dy } => {
+                let info = {
+                    let ctrl = this.lock().expect("controller lock poisoned");
+                    let Some(pip) = &ctrl.pip else { return };
+                    let Some(win) = ctrl.window.clone() else {
+                        return;
+                    };
+                    (win, pip.overlay.clone(), pip.bar_browser.clone())
+                };
+                let (win, overlay, bar_browser) = info;
+                let cur = overlay.position();
+                let win_size = win.size();
+                let pip_size = overlay.size();
+                let target = clamp_pip_position(
+                    &Point {
+                        x: cur.x + dx,
+                        y: cur.y + dy,
+                    },
+                    &win_size,
+                    &pip_size,
+                );
+                overlay.set_position(Some(&target));
+                {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    ctrl.last_custom_pip_pos = Some(target.clone());
+                    if let Some(pip) = &mut ctrl.pip {
+                        pip.custom_pos = Some(target);
+                    }
+                }
+                if let Some(bar_b) = bar_browser
+                    && let Some(frame) = bar_b.main_frame()
+                {
+                    let js = CefString::from(
+                        "window.__rowserPipMoved&&window.__rowserPipMoved();",
+                    );
+                    let src = CefString::from("rowser://pip");
+                    frame.execute_java_script(Some(&js), Some(&src), 0);
+                }
+            }
+
+            UiCommand::OpenSettings => {
+                let target_tab_id = {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    if let Some(existing_id) = ctrl.store.find_tab_by_url_prefix(SETTINGS_URL) {
+                        ctrl.store.activate_tab(&existing_id);
+                        ctrl.schedule_persist_locked();
+                        existing_id
+                    } else {
+                        let tab =
+                            ctrl.store
+                                .create_tab(Some(SETTINGS_URL.to_string()), None, true);
+                        ctrl.schedule_persist_locked();
+                        tab.id
+                    }
+                };
+                Self::show_or_spawn_tab_on_ui(this, &target_tab_id, true);
+                Self::sync_ui_on_ui(this, true);
+            }
+
+            UiCommand::SetSearchEngine { template } => {
+                let changed = {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    let ok = ctrl.store.set_search_engine(template);
+                    if ok {
+                        ctrl.schedule_persist_locked();
+                    }
+                    ok
+                };
+                if changed {
+                    Self::sync_ui_on_ui(this, true);
+                }
+            }
+        }
+    }
+
+    // ========================================================================
+    // Window-in-Window (PiP Mini Deck) Engine
+    // ========================================================================
+
+    fn handle_video_probe_result_on_ui(
+        this: &Arc<Mutex<Self>>,
+        tab_id: &str,
+        playing: bool,
+    ) {
+        let (should_auto_pip, browser_to_hide) = {
+            let ctrl = this.lock().expect("controller lock poisoned");
+            let is_still_inactive = ctrl.visible_tab_id.as_deref() != Some(tab_id);
+            let already_pip = ctrl
+                .pip
+                .as_ref()
+                .is_some_and(|p| p.tab_id.as_str() == tab_id);
+            if playing && ctrl.store.state.auto_pip && is_still_inactive && !already_pip {
+                (true, None)
+            } else if is_still_inactive && !already_pip {
+                let b = ctrl
+                    .live_tabs
+                    .get(tab_id)
+                    .and_then(|lt| lt.browser.clone());
+                (false, b)
+            } else {
+                (false, None)
+            }
+        };
+
+        if should_auto_pip {
+            Self::enter_pip_on_ui(this, tab_id, false);
+        } else if let Some(b) = browser_to_hide
+            && let Some(host) = b.host()
+        {
+            // Non-video background tab: suspend compositor & throttle background timers.
+            host.was_hidden(1);
+        }
+    }
+
+    /// Pops `tab_id` into a floating Window-in-Window Overlay inside the main Rowser window
+    /// by reparenting its live Chromium `BrowserView` (zero reload, zero dropped frames).
+    fn enter_pip_on_ui(this: &Arc<Mutex<Self>>, tab_id: &str, switch_away_if_active: bool) {
+        let (existing_pip_tab, is_currently_active, fallback_active_id) = {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            if ctrl.store.tab(tab_id).is_none() {
+                return;
+            }
+            if ctrl
+                .pip
+                .as_ref()
+                .is_some_and(|p| p.tab_id.as_str() == tab_id)
+            {
+                return;
+            }
+            let old_pip = ctrl.pip.as_ref().map(|p| p.tab_id.clone());
+            let is_active = ctrl.store.state.active_tab_id.as_deref() == Some(tab_id);
+
+            let fallback = if is_active && switch_away_if_active {
+                if let Some(other) = ctrl
+                    .store
+                    .state
+                    .tabs
+                    .iter()
+                    .find(|t| t.id != tab_id)
+                    .map(|t| t.id.clone())
+                {
+                    ctrl.store.activate_tab(&other);
+                    ctrl.schedule_persist_locked();
+                    Some(other)
+                } else {
+                    let fresh = ctrl.store.create_tab(Some(NEWTAB_URL.to_string()), None, true);
+                    ctrl.schedule_persist_locked();
+                    Some(fresh.id)
+                }
+            } else {
+                None
+            };
+            (old_pip, is_active, fallback)
+        };
+
+        // If another tab was already in PiP, silently dock it back first.
+        if existing_pip_tab.is_some() {
+            Self::exit_pip_on_ui(this, false);
+        }
+
+        // Ensure the target tab has a live BrowserView.
+        let need_spawn = {
+            let ctrl = this.lock().expect("controller lock poisoned");
+            !ctrl.live_tabs.contains_key(tab_id)
+        };
+        if need_spawn {
+            Self::spawn_background_tab_on_ui(this, tab_id);
+        }
+
+        // Remove the tab's BrowserView from main content_panel so we can reparent it cleanly.
+        let (window, content_panel, tab_bv, tab_browser, corner, size_preset, collapsed, width) = {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            if ctrl.visible_tab_id.as_deref() == Some(tab_id) {
+                ctrl.visible_tab_id = None;
+            }
+            let Some(lt) = ctrl.live_tabs.get(tab_id) else {
+                return;
+            };
+            let Some(win) = ctrl.window.clone() else {
+                return;
+            };
+            let Some(panel) = ctrl.content_panel.clone() else {
+                return;
+            };
+            (
+                win,
+                panel,
+                lt.browser_view.clone(),
+                lt.browser.clone(),
+                ctrl.store.state.pip_corner.clone(),
+                ctrl.store.state.pip_size.clone(),
+                ctrl.store.state.sidebar_collapsed,
+                ctrl.store.state.sidebar_width,
+            )
+        };
+
+        let mut tab_as_view = View::from(&tab_bv);
+        content_panel.remove_child_view(Some(&mut tab_as_view));
+        content_panel.layout();
+
+        // If the user popped out the active tab manually, reveal the fallback browsing tab behind it.
+        if is_currently_active && let Some(next_id) = fallback_active_id {
+            Self::show_or_spawn_tab_on_ui(this, &next_id, true);
+        }
+
+        // Build the floating Cyberpunk Winamp Mini Deck overlay container:
+        // [ 30px PipBar BrowserView / Live Video BrowserView ]
+        let mut container_delegate = EmptyPanelDelegate::new();
+        let Some(container_panel) = panel_create(Some(&mut container_delegate)) else {
+            // Rollback cleanly if panel creation ever fails
+            content_panel.add_child_view(Some(&mut tab_as_view));
+            return;
+        };
+        container_panel.set_background_color(PIP_FRAME_COLOR);
+
+        let box_settings = BoxLayoutSettings {
+            horizontal: 0,
+            inside_border_insets: Insets {
+                top: 2,
+                left: 2,
+                bottom: 2,
+                right: 2,
+            },
+            between_child_spacing: 0,
+            main_axis_alignment: AxisAlignment::START,
+            cross_axis_alignment: AxisAlignment::STRETCH,
+            ..Default::default()
+        };
+        let Some(box_layout) = container_panel.set_to_box_layout(Some(&box_settings)) else {
+            content_panel.add_child_view(Some(&mut tab_as_view));
+            return;
+        };
+
+        let mut bar_client = ChromeUiClient::new(this.clone(), ChromeRole::PipBar);
+        let mut bar_delegate = PipBarViewDelegate::new();
+        let bar_settings = BrowserSettings {
+            background_color: CHROME_BG_COLOR,
+            ..Default::default()
+        };
+        let bar_url = CefString::from(PIP_BAR_URL);
+        let Some(bar_view) = browser_view_create(
+            Some(&mut bar_client),
+            Some(&bar_url),
+            Some(&bar_settings),
+            None,
+            None,
+            Some(&mut bar_delegate),
+        ) else {
+            content_panel.add_child_view(Some(&mut tab_as_view));
+            return;
+        };
+        bar_view.set_background_color(CHROME_BG_COLOR);
+
+        let mut pip_content_delegate = EmptyPanelDelegate::new();
+        let Some(pip_content_panel) = panel_create(Some(&mut pip_content_delegate)) else {
+            content_panel.add_child_view(Some(&mut tab_as_view));
+            return;
+        };
+        pip_content_panel.set_background_color(0xFF00_0000);
+        let _fill = pip_content_panel.set_to_fill_layout();
+
+        // Mount reparented live video BrowserView into pip_content_panel
+        let mut reparent_view = View::from(&tab_bv);
+        pip_content_panel.add_child_view(Some(&mut reparent_view));
+        tab_bv.set_visible(1);
+
+        let mut bar_as_view = View::from(&bar_view);
+        container_panel.add_child_view(Some(&mut bar_as_view));
+        box_layout.set_flex_for_view(Some(&mut bar_as_view), 0);
+
+        let mut pip_content_as_view = View::from(&pip_content_panel);
+        container_panel.add_child_view(Some(&mut pip_content_as_view));
+        box_layout.set_flex_for_view(Some(&mut pip_content_as_view), 1);
+
+        // Attach free-moving floating overlay to main Window using DockingMode::CUSTOM!
+        let mut container_as_view = View::from(&container_panel);
+        let Some(overlay) =
+            window.add_overlay_view(Some(&mut container_as_view), DockingMode::CUSTOM, 1)
+        else {
+            pip_content_panel.remove_child_view(Some(&mut reparent_view));
+            content_panel.add_child_view(Some(&mut reparent_view));
+            return;
+        };
+
+        let saved_custom_pos = {
+            let ctrl = this.lock().expect("controller lock poisoned");
+            ctrl.last_custom_pip_pos.clone()
+        };
+        let win_size = window.size();
+        let dim = pip_clamped_size(&size_preset, &win_size);
+        let pos = match &saved_custom_pos {
+            Some(p) => clamp_pip_position(p, &win_size, &dim),
+            None => pip_corner_position(&corner, &win_size, &dim, collapsed, width),
+        };
+        let bounds = Rect {
+            x: pos.x,
+            y: pos.y,
+            width: dim.width,
+            height: dim.height,
+        };
+        overlay.set_bounds(Some(&bounds));
+        overlay.set_visible(1);
+        container_panel.layout();
+
+        // Keep video compositor awake and apply clean full-bleed video focus CSS
+        if let Some(b) = tab_browser.or_else(|| tab_bv.browser()) {
+            if let Some(host) = b.host() {
+                host.was_hidden(0);
+            }
+            send_renderer_signal(&b, MSG_PIP_CSS_ENTER, None);
+        }
+
+        {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            ctrl.pip = Some(PipOverlay {
+                tab_id: tab_id.to_string(),
+                container_panel,
+                content_panel: pip_content_panel,
+                bar_browser: bar_view.browser(),
+                overlay,
+                video_focus: true,
+                custom_pos: saved_custom_pos.map(|_| pos),
+                drag_origin: None,
+            });
+        }
+
+        Self::sync_ui_on_ui(this, true);
+    }
+
+    /// Docks the Window-in-Window tab cleanly back into `content_panel` and destroys the overlay.
+    fn exit_pip_on_ui(this: &Arc<Mutex<Self>>, activate_tab: bool) {
+        let Some((pip, tab_bv, tab_browser, main_content_panel)) = ({
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            let Some(pip) = ctrl.pip.take() else {
+                return;
+            };
+            let lt = ctrl.live_tabs.get(&pip.tab_id);
+            let bv = lt.map(|l| l.browser_view.clone());
+            let b = lt.and_then(|l| l.browser.clone());
+            let panel = ctrl.content_panel.clone();
+            if activate_tab {
+                ctrl.store.activate_tab(&pip.tab_id);
+                ctrl.schedule_persist_locked();
+            }
+            Some((pip, bv, b, panel))
+        }) else {
+            return;
+        };
+
+        // Restore full page layout (and pause if user dismissed with X rather than docking back)
+        if let Some(b) = tab_browser.as_ref() {
+            send_renderer_signal(b, MSG_PIP_CSS_EXIT, None);
+            if !activate_tab {
+                send_renderer_signal(b, MSG_PIP_PAUSE, None);
+            }
+        }
+
+        // Remove live video BrowserView from the overlay BEFORE destroying the overlay!
+        if let Some(bv) = &tab_bv {
+            let mut view = View::from(bv);
+            pip.content_panel.remove_child_view(Some(&mut view));
+        }
+
+        // Hide overlay immediately, and defer overlay.destroy() until bar_browser's
+        // on_browser_before_close fires so Chromium never sees a detached BrowserView
+        // while bar_browser is still closing asynchronously.
+        pip.overlay.set_visible(0);
+        if let Some(bar_b) = pip.bar_browser {
+            let bar_id = bar_b.identifier();
+            {
+                let mut ctrl = this.lock().expect("controller lock poisoned");
+                ctrl.closing_overlays.insert(bar_id, pip.overlay);
+            }
+            if let Some(host) = bar_b.host() {
+                host.close_browser(1);
+            }
+        } else {
+            pip.overlay.destroy();
+        }
+
+        // Re-mount live video BrowserView straight back into main content_panel
+        if let (Some(panel), Some(bv)) = (main_content_panel, tab_bv) {
+            let mut view = View::from(&bv);
+            panel.add_child_view(Some(&mut view));
+            if activate_tab {
+                panel.layout();
+                Self::show_or_spawn_tab_on_ui(this, &pip.tab_id, true);
+            } else {
+                bv.set_visible(0);
+                if let Some(b) = tab_browser.or_else(|| bv.browser())
+                    && let Some(host) = b.host()
+                {
+                    host.was_hidden(1);
+                }
+                panel.layout();
+            }
+        }
+    }
+
+    fn refresh_pip_insets_on_ui(this: &Arc<Mutex<Self>>) {
+        let info = {
+            let ctrl = this.lock().expect("controller lock poisoned");
+            let Some(pip) = ctrl.pip.as_ref() else {
+                return;
+            };
+            let Some(win) = ctrl.window.clone() else {
+                return;
+            };
+            (
+                win,
+                pip.overlay.clone(),
+                pip.container_panel.clone(),
+                pip.custom_pos.clone(),
+                ctrl.store.state.pip_corner.clone(),
+                ctrl.store.state.pip_size.clone(),
+                ctrl.store.state.sidebar_collapsed,
+                ctrl.store.state.sidebar_width,
+            )
+        };
+        let (window, overlay, container, custom_pos, corner, size_preset, collapsed, width) = info;
+        let win_size = window.size();
+        let dim = pip_clamped_size(&size_preset, &win_size);
+        let pos = match &custom_pos {
+            Some(p) => clamp_pip_position(p, &win_size, &dim),
+            None => pip_corner_position(&corner, &win_size, &dim, collapsed, width),
+        };
+        overlay.set_bounds(Some(&Rect {
+            x: pos.x,
+            y: pos.y,
+            width: dim.width,
+            height: dim.height,
+        }));
+        container.layout();
+    }
+
+    fn resize_pip_on_ui(this: &Arc<Mutex<Self>>) {
+        Self::refresh_pip_insets_on_ui(this);
+    }
+
+    fn reanchor_pip_corner_on_ui(this: &Arc<Mutex<Self>>) {
+        {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            ctrl.last_custom_pip_pos = None;
+            if let Some(pip) = &mut ctrl.pip {
+                pip.custom_pos = None;
+                pip.drag_origin = None;
+            }
+        }
+        Self::refresh_pip_insets_on_ui(this);
+    }
+
+    // ========================================================================
+    // Live Tab Management
+    // ========================================================================
+
+    fn active_live_browser(this: &Arc<Mutex<Self>>) -> Option<Browser> {
+        let ctrl = this.lock().expect("controller lock poisoned");
+        let active_id = ctrl.store.state.active_tab_id.as_ref()?;
+        ctrl.live_tabs.get(active_id)?.browser.clone()
+    }
+
+    fn spawn_background_tab_on_ui(this: &Arc<Mutex<Self>>, tab_id: &str) {
+        let (url, content_panel) = {
+            let ctrl = this.lock().expect("controller lock poisoned");
+            if ctrl.live_tabs.contains_key(tab_id) {
+                return;
+            }
+            let Some(tab) = ctrl.store.tab(tab_id) else {
+                return;
+            };
+            let Some(panel) = ctrl.content_panel.clone() else {
+                return;
+            };
+            (tab.url.clone(), panel)
+        };
+
+        let bv = Self::create_tab_browser_view(this, tab_id, &url);
+        bv.set_visible(0);
+        if let Some(b) = bv.browser()
+            && let Some(host) = b.host()
+        {
+            host.was_hidden(1);
+        }
+        let mut view = View::from(&bv);
+        content_panel.add_child_view(Some(&mut view));
+        content_panel.layout();
+
+        let mut ctrl = this.lock().expect("controller lock poisoned");
+        ctrl.live_tabs.entry(tab_id.to_string()).or_insert(LiveTab {
+            browser_view: bv,
+            browser: None,
+            runtime: TabRuntimeInfo {
+                loaded: true,
+                is_loading: true,
+                can_go_back: false,
+                can_go_forward: false,
+            },
+        });
+    }
+
+    /// O(1) tab switch with automatic Window-in-Window probing for playing video tabs!
+    fn show_or_spawn_tab_on_ui(this: &Arc<Mutex<Self>>, tab_id: &str, focus: bool) {
+        // If user clicked the tab that is currently floating in Window-in-Window, dock it back!
+        let is_currently_in_pip = {
+            let ctrl = this.lock().expect("controller lock poisoned");
+            ctrl.pip
+                .as_ref()
+                .is_some_and(|p| p.tab_id.as_str() == tab_id)
+        };
+        if is_currently_in_pip {
+            Self::exit_pip_on_ui(this, true);
+            return;
+        }
+
+        let (
+            prev_visible,
+            prev_should_probe,
+            existing_bv,
+            existing_browser,
+            tab_url,
+            tab_title,
+            content_panel,
+            window,
+        ) = {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            let Some(tab) = ctrl.store.tab(tab_id) else {
+                return;
+            };
+            let tab_url = tab.url.clone();
+            let tab_title = tab.title.clone();
+
+            let prev_id_opt = ctrl
+                .visible_tab_id
+                .as_ref()
+                .filter(|prev_id| prev_id.as_str() != tab_id)
+                .cloned();
+
+            let prev = prev_id_opt.as_ref().and_then(|prev_id| {
+                ctrl.live_tabs
+                    .get(prev_id)
+                    .map(|lt| (prev_id.clone(), lt.browser_view.clone(), lt.browser.clone()))
+            });
+
+            let probe = prev_id_opt.as_ref().is_some_and(|prev_id| {
+                ctrl.store.state.auto_pip
+                    && ctrl
+                        .store
+                        .tab(prev_id)
+                        .is_some_and(|t| !t.url.starts_with("rowser://"))
+                    && ctrl
+                        .pip
+                        .as_ref()
+                        .is_none_or(|p| p.tab_id.as_str() != prev_id.as_str())
+            });
+
+            let existing = ctrl
+                .live_tabs
+                .get(tab_id)
+                .map(|lt| (lt.browser_view.clone(), lt.browser.clone()));
+            ctrl.visible_tab_id = Some(tab_id.to_string());
+
+            (
+                prev,
+                probe,
+                existing.as_ref().map(|(bv, _)| bv.clone()),
+                existing.and_then(|(_, b)| b),
+                tab_url,
+                tab_title,
+                ctrl.content_panel.clone(),
+                ctrl.window.clone(),
+            )
+        };
+
+        if let Some((prev_id, prev_bv, prev_browser)) = prev_visible {
+            prev_bv.set_visible(0);
+            let b_opt = prev_browser.or_else(|| prev_bv.browser());
+            if prev_should_probe && let Some(b) = b_opt.as_ref() {
+                // Sub-millisecond renderer video probe: if playing, auto-pops into Window-in-Window;
+                // otherwise the probe reply immediately suspends it with was_hidden(1).
+                send_renderer_signal(b, MSG_PROBE_VIDEO, Some(&prev_id));
+            } else if let Some(b) = b_opt
+                && let Some(host) = b.host()
+            {
+                host.was_hidden(1);
+            }
+        }
+
+        let (target_bv, need_layout) = if let Some(bv) = existing_bv {
+            bv.set_visible(1);
+            if let Some(b) = existing_browser.or_else(|| bv.browser())
+                && let Some(host) = b.host()
+            {
+                host.was_hidden(0);
+            }
+            (bv, false)
+        } else {
+            let Some(panel) = content_panel.clone() else {
+                return;
+            };
+            let bv = Self::create_tab_browser_view(this, tab_id, &tab_url);
+            {
+                let mut ctrl = this.lock().expect("controller lock poisoned");
+                let existing_b = bv.browser();
+                ctrl.live_tabs.insert(
+                    tab_id.to_string(),
+                    LiveTab {
+                        browser_view: bv.clone(),
+                        browser: existing_b,
+                        runtime: TabRuntimeInfo {
+                            loaded: true,
+                            is_loading: true,
+                            can_go_back: false,
+                            can_go_forward: false,
+                        },
+                    },
+                );
+            }
+            let mut view = View::from(&bv);
+            panel.add_child_view(Some(&mut view));
+            bv.set_visible(1);
+            (bv, true)
+        };
+
+        if need_layout && let Some(panel) = content_panel {
+            panel.layout();
+        }
+        if focus {
+            target_bv.request_focus();
+        }
+        if let Some(win) = window {
+            let title = if tab_title.is_empty() || tab_url == NEWTAB_URL {
+                "Rowser".to_string()
+            } else if tab_title.ends_with("— Rowser") || tab_title == "Rowser" {
+                tab_title
+            } else {
+                format!("{tab_title} — Rowser")
+            };
+            let t = CefString::from(title.as_str());
+            win.set_title(Some(&t));
+        }
+    }
+
+    fn create_tab_browser_view(
+        this: &Arc<Mutex<Self>>,
+        tab_id: &str,
+        url: &str,
+    ) -> BrowserView {
+        let mut client = WebTabClient::new(this.clone(), tab_id.to_string());
+        let mut delegate = TabBrowserViewDelegate::new();
+        let settings = BrowserSettings {
+            background_color: CHROME_BG_COLOR,
+            ..Default::default()
+        };
+        let cef_url = CefString::from(url);
+        let bv = browser_view_create(
+            Some(&mut client),
+            Some(&cef_url),
+            Some(&settings),
+            None,
+            None,
+            Some(&mut delegate),
+        )
+        .expect("failed to create tab BrowserView");
+        bv.set_background_color(CHROME_BG_COLOR);
+        bv
+    }
+
+    fn destroy_live_tabs_on_ui(this: &Arc<Mutex<Self>>, tab_ids: &[String]) {
+        if tab_ids.is_empty() {
+            return;
+        }
+        let (content_panel, removed): (Option<Panel>, Vec<LiveTab>) = {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            let mut out = Vec::with_capacity(tab_ids.len());
+            for id in tab_ids {
+                if ctrl.visible_tab_id.as_deref() == Some(id.as_str()) {
+                    ctrl.visible_tab_id = None;
+                }
+                if let Some(lt) = ctrl.live_tabs.remove(id) {
+                    out.push(lt);
+                }
+            }
+            (ctrl.content_panel.clone(), out)
+        };
+
+        let mut deferred_views: Vec<(i32, BrowserView)> = Vec::new();
+        let mut browsers_to_close: Vec<Browser> = Vec::new();
+
+        for lt in removed {
+            lt.browser_view.set_visible(0);
+            if let Some(browser) = lt.browser.or_else(|| lt.browser_view.browser()) {
+                if let Some(host) = browser.host() {
+                    host.was_hidden(1);
+                }
+                // Keep BrowserView attached to content_panel until on_browser_before_close
+                // fires; detaching or dropping it earlier invalidates CEF's internal
+                // BrowserView WeakPtr while WebContents is still shutting down (SIGTRAP).
+                deferred_views.push((browser.identifier(), lt.browser_view));
+                browsers_to_close.push(browser);
+            } else if let Some(panel) = &content_panel {
+                let mut view = View::from(&lt.browser_view);
+                panel.remove_child_view(Some(&mut view));
+            }
+        }
+        if !deferred_views.is_empty() {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            for (bid, bv) in deferred_views {
+                ctrl.closing_views.insert(bid, bv);
+            }
+        }
+        for browser in browsers_to_close {
+            if let Some(host) = browser.host() {
+                host.close_browser(1);
+            }
+        }
+        if let Some(panel) = content_panel {
+            panel.layout();
+        }
+    }
+
+    pub fn sync_ui_on_ui(this: &Arc<Mutex<Self>>, force: bool) {
+        let Some((json, targets)) = ({
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            ctrl.collect_sync_targets_locked(force)
+        }) else {
+            return;
+        };
+
+        if targets.is_empty() {
+            return;
+        }
+
+        let safe_json = json
+            .replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029");
+        let script = format!("window.__rowserSync && window.__rowserSync({safe_json});");
+        let js = CefString::from(script.as_str());
+        let src = CefString::from("rowser://sync");
+
+        for browser in targets {
+            if let Some(frame) = browser.main_frame() {
+                frame.execute_java_script(Some(&js), Some(&src), 0);
+            }
+        }
+    }
+
+    fn schedule_audio_tick(this: &Arc<Mutex<Self>>, delay_ms: i64) {
+        let mut task = AudioTickTask::new(this.clone());
+        post_delayed_task(ThreadId::UI, Some(&mut task), delay_ms);
+    }
+
+    fn tick_audio_visualizer_on_ui(this: &Arc<Mutex<Self>>) {
+        let (audio, targets) = {
+            let ctrl = this.lock().expect("controller lock poisoned");
+            if ctrl.window.is_none() || ctrl.is_closing {
+                return;
+            }
+            let mut list = Vec::with_capacity(2);
+            if !ctrl.store.state.sidebar_collapsed
+                && let Some(b) = &ctrl.sidebar_browser
+            {
+                list.push(b.clone());
+            }
+            if let Some(active_id) = &ctrl.store.state.active_tab_id
+                && ctrl
+                    .store
+                    .tab(active_id)
+                    .is_some_and(|t| t.url.starts_with(NEWTAB_URL))
+                && let Some(live) = ctrl.live_tabs.get(active_id)
+                && let Some(b) = &live.browser
+            {
+                list.push(b.clone());
+            }
+            (ctrl.audio.clone(), list)
+        };
+
+        let snap = audio.snapshot();
+        let should_push = {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            let meta_changed =
+                ctrl.last_audio_meta.0 != snap.source || ctrl.last_audio_meta.1 != snap.track;
+            let active_changed = ctrl.last_audio_active != snap.active;
+            ctrl.last_audio_active = snap.active;
+            if meta_changed {
+                ctrl.last_audio_meta = (snap.source.clone(), snap.track.clone());
+            }
+            snap.active || active_changed || meta_changed
+        };
+
+        if should_push && !targets.is_empty() {
+            let mut script = String::with_capacity(256);
+            script.push_str("window.__rowserAudio&&window.__rowserAudio([");
+            for (i, &b) in snap.bands.iter().enumerate() {
+                if i > 0 {
+                    script.push(',');
+                }
+                use std::fmt::Write;
+                let _ = write!(&mut script, "{b}");
+            }
+            script.push_str("],[");
+            for (i, &w) in snap.wave.iter().enumerate() {
+                if i > 0 {
+                    script.push(',');
+                }
+                use std::fmt::Write;
+                let _ = write!(&mut script, "{w}");
+            }
+            script.push_str("],");
+            script.push(if snap.active { '1' } else { '0' });
+            script.push(',');
+            let src_json = serde_json::to_string(&snap.source).unwrap_or_else(|_| "\"\"".to_string());
+            let trk_json = serde_json::to_string(&snap.track).unwrap_or_else(|_| "\"\"".to_string());
+            script.push_str(&src_json);
+            script.push(',');
+            script.push_str(&trk_json);
+            script.push_str(");");
+
+            let js = CefString::from(script.as_str());
+            let origin = CefString::from("rowser://audio");
+            for browser in targets {
+                if let Some(frame) = browser.main_frame() {
+                    frame.execute_java_script(Some(&js), Some(&origin), 0);
+                }
+            }
+        }
+
+        // 30 Hz smooth feed when audio is active; 150 ms zero-overhead idle check when silent.
+        let next_ms = if snap.active { 33 } else { 150 };
+        Self::schedule_audio_tick(this, next_ms);
+    }
+}
+
+fn send_renderer_signal(browser: &Browser, msg_name: &str, arg0: Option<&str>) {
+    let Some(frame) = browser.main_frame() else {
+        return;
+    };
+    let name = CefString::from(msg_name);
+    let Some(mut msg) = process_message_create(Some(&name)) else {
+        return;
+    };
+    if let Some(val) = arg0
+        && let Some(args) = msg.argument_list()
+    {
+        let s = CefString::from(val);
+        args.set_string(0, Some(&s));
+    }
+    frame.send_process_message(ProcessId::RENDERER, Some(&mut msg));
+}
+
+fn extract_host_display(url: &str) -> String {
+    let trimmed = url.trim();
+    if trimmed.starts_with("rowser://") {
+        return "DECK".to_string();
+    }
+    let after_scheme = trimmed
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(trimmed);
+    let host = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .strip_prefix("www.")
+        .unwrap_or_else(|| after_scheme.split(['/', '?', '#']).next().unwrap_or(""));
+    if host.is_empty() {
+        "VIDEO".to_string()
+    } else {
+        host.to_uppercase()
+    }
+}
+
+wrap_task! {
+    struct DispatchCommandTask {
+        controller: Arc<Mutex<BrowserController>>,
+        cmd: Arc<Mutex<Option<UiCommand>>>,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            let cmd = self.cmd.lock().expect("cmd lock poisoned").take();
+            if let Some(cmd) = cmd {
+                BrowserController::execute_command_on_ui(&self.controller, cmd);
+            }
+        }
+    }
+}
+
+wrap_task! {
+    struct SyncUiTask {
+        controller: Arc<Mutex<BrowserController>>,
+        scheduled: Arc<AtomicBool>,
+        force: bool,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            if !self.force {
+                self.scheduled.store(false, Ordering::Release);
+            }
+            BrowserController::sync_ui_on_ui(&self.controller, self.force);
+        }
+    }
+}
+
+wrap_task! {
+    struct AudioTickTask {
+        controller: Arc<Mutex<BrowserController>>,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            BrowserController::tick_audio_visualizer_on_ui(&self.controller);
+        }
+    }
+}
+
+wrap_task! {
+    struct FocusNewFolderTask {
+        controller: Arc<Mutex<BrowserController>>,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            BrowserController::focus_new_folder_on_ui(&self.controller);
+        }
+    }
+}
+
+wrap_task! {
+    struct VideoProbeResultTask {
+        controller: Arc<Mutex<BrowserController>>,
+        tab_id: String,
+        playing: bool,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            BrowserController::handle_video_probe_result_on_ui(
+                &self.controller,
+                &self.tab_id,
+                self.playing,
+            );
+        }
+    }
+}
+
+wrap_task! {
+    struct OpenPopupUrlTask {
+        url: String,
+        title: String,
+        width: i32,
+        height: i32,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            open_alloy_popup_url(&self.url, &self.title, self.width, self.height);
+        }
+    }
+}
+
+/// Queries CEF's localhost DevTools JSON endpoint to find the exact `devtoolsFrontendUrl`
+/// for the active tab, returning `http://127.0.0.1:{port}{frontend_path}`.
+fn resolve_devtools_inspector_url(port: u16, active_url: &str) -> Option<String> {
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpStream};
+    use std::time::Duration;
+
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(250)).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(350)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
+
+    let req = format!(
+        "GET /json/list HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).ok()?;
+
+    let mut raw = Vec::new();
+    let _ = stream.read_to_end(&mut raw);
+    let text = String::from_utf8_lossy(&raw);
+    let body = text.split_once("\r\n\r\n")?.1;
+    let targets: Vec<serde_json::Value> = serde_json::from_str(body).ok()?;
+
+    let pick_frontend = |val: &serde_json::Value| -> Option<String> {
+        let path = val.get("devtoolsFrontendUrl")?.as_str()?;
+        if path.starts_with("http://") || path.starts_with("https://") {
+            Some(path.to_string())
+        } else {
+            Some(format!("http://127.0.0.1:{port}{path}"))
+        }
+    };
+
+    // 1. Exact URL match on a non-chrome page target
+    for t in &targets {
+        if t.get("type").and_then(|v| v.as_str()) == Some("page")
+            && t.get("url").and_then(|v| v.as_str()) == Some(active_url)
+            && let Some(url) = pick_frontend(t)
+        {
+            return Some(url);
+        }
+    }
+
+    // 2. Fallback: first non-UI page target (skip sidebar/toolbar/pip_bar)
+    for t in &targets {
+        let u = t.get("url").and_then(|v| v.as_str()).unwrap_or("");
+        if t.get("type").and_then(|v| v.as_str()) == Some("page")
+            && !u.starts_with("rowser://ui/")
+            && let Some(url) = pick_frontend(t)
+        {
+            return Some(url);
+        }
+    }
+
+    None
+}

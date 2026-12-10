@@ -1,0 +1,3182 @@
+<!DOCTYPE html>
+<html lang="en" data-skin="neon-deck">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Rowser Sidebar</title>
+  <link rel="stylesheet" href="rowser://ui/skin.css" />
+  <style>
+    :root {
+      --bg-sidebar: #111318;
+      --bg-surface: #181b22;
+      --bg-elevated: #1e222c;
+      --bg-hover: rgba(255, 255, 255, 0.06);
+      --bg-active: rgba(99, 102, 241, 0.16);
+      --border-subtle: rgba(255, 255, 255, 0.07);
+      --border-strong: rgba(255, 255, 255, 0.13);
+      --text-primary: #eef0f6;
+      --text-secondary: #9ba3b4;
+      --text-muted: #666e80;
+      --accent: #6366f1;
+      --accent-soft: rgba(99, 102, 241, 0.24);
+      --danger: #f43f5e;
+      --success: #10b981;
+      --radius-sm: 6px;
+      --radius-md: 8px;
+      --radius-lg: 10px;
+      --ease: 120ms cubic-bezier(0.2, 0, 0, 1);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg-sidebar);
+      color: var(--text-primary);
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      font-size: 13px;
+      line-height: 1.35;
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+    }
+
+    #app {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      height: 100vh;
+      border-right: 1px solid var(--border-subtle);
+      background: var(--bg-sidebar);
+    }
+
+    /* Header */
+    .header {
+      flex-shrink: 0;
+      padding: 10px 10px 8px;
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .header-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      height: 28px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+      padding-left: 2px;
+    }
+
+    .brand-icon {
+      width: 18px;
+      height: 18px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .brand-name {
+      font-size: 13.5px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      color: var(--text-primary);
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+    }
+
+    .icon-btn {
+      width: 26px;
+      height: 26px;
+      border: none;
+      border-radius: var(--radius-sm);
+      background: transparent;
+      color: var(--text-secondary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background var(--ease), color var(--ease), opacity var(--ease);
+      flex-shrink: 0;
+    }
+
+    .icon-btn:hover:not(:disabled) {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+
+    .icon-btn:active:not(:disabled) {
+      background: rgba(255, 255, 255, 0.1);
+    }
+
+    .icon-btn:disabled {
+      opacity: 0.32;
+      cursor: default;
+    }
+
+    .icon-btn svg {
+      width: 15px;
+      height: 15px;
+      display: block;
+    }
+
+    /* Search box */
+    .search-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+
+    .search-icon {
+      position: absolute;
+      left: 8px;
+      width: 13px;
+      height: 13px;
+      color: var(--text-muted);
+      pointer-events: none;
+    }
+
+    .search-input {
+      width: 100%;
+      height: 28px;
+      padding: 0 24px 0 26px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+      background: rgba(255, 255, 255, 0.03);
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 12px;
+      outline: none;
+      transition: border-color var(--ease), background var(--ease);
+      user-select: text;
+    }
+
+    .search-input::placeholder {
+      color: var(--text-muted);
+    }
+
+    .search-input:focus {
+      background: rgba(255, 255, 255, 0.05);
+      border-color: rgba(99, 102, 241, 0.55);
+    }
+
+    .search-clear {
+      position: absolute;
+      right: 4px;
+      width: 20px;
+      height: 20px;
+      border: none;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--text-muted);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background var(--ease), color var(--ease);
+    }
+
+    .search-clear.visible {
+      display: inline-flex;
+    }
+
+    .search-clear:hover {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+
+    /* Scroll Area */
+    .scroll-area {
+      flex: 1;
+      overflow-y: auto;
+      overflow-x: hidden;
+      padding: 8px 8px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .scroll-area::-webkit-scrollbar {
+      width: 5px;
+    }
+
+    .scroll-area::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    .scroll-area::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.1);
+      border-radius: 99px;
+    }
+
+    .scroll-area::-webkit-scrollbar-thumb:hover {
+      background: rgba(255, 255, 255, 0.18);
+    }
+
+    /* Sections */
+    .section {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .section-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 3px 6px;
+      border-radius: var(--radius-sm);
+      border: 1px solid transparent;
+      transition: background var(--ease), border-color var(--ease);
+    }
+
+    .section-title-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .section-label {
+      font-size: 10.5px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+    }
+
+    .section-count {
+      font-size: 10px;
+      font-weight: 500;
+      color: var(--text-muted);
+      background: rgba(255, 255, 255, 0.04);
+      padding: 0 5px;
+      border-radius: 99px;
+      line-height: 16px;
+    }
+
+    .section-add-btn {
+      width: 20px;
+      height: 20px;
+      border: none;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--text-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background var(--ease), color var(--ease);
+    }
+
+    .section-add-btn:hover {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+
+    .section-add-btn svg {
+      width: 13px;
+      height: 13px;
+    }
+
+    /* Pinned Tabs Grid */
+    .pinned-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 5px;
+    }
+
+    .pinned-card {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      height: 32px;
+      padding: 0 8px;
+      border-radius: var(--radius-md);
+      background: rgba(255, 255, 255, 0.035);
+      border: 1px solid var(--border-subtle);
+      cursor: pointer;
+      min-width: 0;
+      transition: background var(--ease), border-color var(--ease), transform var(--ease);
+    }
+
+    .pinned-card:hover {
+      background: rgba(255, 255, 255, 0.07);
+      border-color: var(--border-strong);
+    }
+
+    .pinned-card.active {
+      background: var(--bg-active);
+      border-color: rgba(99, 102, 241, 0.45);
+    }
+
+    .pinned-card .tab-title {
+      font-size: 12px;
+      font-weight: 500;
+    }
+
+    /* Inline Folder Creator */
+    .inline-creator {
+      background: var(--bg-surface);
+      border: 1px solid rgba(99, 102, 241, 0.45);
+      border-radius: var(--radius-md);
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin: 2px 0 4px;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+    }
+
+    .inline-creator-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .inline-creator-input {
+      flex: 1;
+      min-width: 0;
+      height: 26px;
+      padding: 0 8px;
+      border-radius: 5px;
+      border: 1px solid var(--border-strong);
+      background: #0e1015;
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 12px;
+      outline: none;
+      user-select: text;
+    }
+
+    .inline-creator-input:focus {
+      border-color: var(--accent);
+    }
+
+    .inline-creator-swatches {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+    }
+
+    .swatch-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .swatch-btn {
+      width: 15px;
+      height: 15px;
+      border-radius: 99px;
+      border: 2px solid transparent;
+      cursor: pointer;
+      transition: transform var(--ease), box-shadow var(--ease);
+      padding: 0;
+      flex-shrink: 0;
+    }
+
+    .swatch-btn:hover {
+      transform: scale(1.16);
+    }
+
+    .swatch-btn.selected {
+      box-shadow: 0 0 0 2px var(--bg-surface), 0 0 0 3.5px var(--text-primary);
+    }
+
+    .creator-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .mini-btn {
+      height: 22px;
+      padding: 0 8px;
+      border-radius: 5px;
+      border: 1px solid var(--border-subtle);
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background var(--ease), color var(--ease), border-color var(--ease);
+    }
+
+    .mini-btn:hover {
+      background: rgba(255, 255, 255, 0.1);
+      color: var(--text-primary);
+    }
+
+    .mini-btn.primary {
+      background: var(--accent);
+      border-color: transparent;
+      color: #ffffff;
+    }
+
+    .mini-btn.primary:hover {
+      background: #7275f8;
+    }
+
+    /* Folder Tree */
+    .folder-node {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .folder-row {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      height: 30px;
+      padding: 0 6px;
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: background var(--ease), border-color var(--ease);
+    }
+
+    .folder-row:hover {
+      background: var(--bg-hover);
+    }
+
+    .folder-row.dragging {
+      opacity: 0.4;
+    }
+
+    .folder-chevron {
+      width: 14px;
+      height: 14px;
+      color: var(--text-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      transition: transform var(--ease), color var(--ease);
+    }
+
+    .folder-chevron.expanded {
+      transform: rotate(90deg);
+    }
+
+    .folder-row:hover .folder-chevron {
+      color: var(--text-secondary);
+    }
+
+    .folder-icon {
+      width: 15px;
+      height: 15px;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .folder-name {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--text-primary);
+    }
+
+    .folder-rename-input {
+      flex: 1;
+      min-width: 0;
+      height: 22px;
+      padding: 0 6px;
+      border-radius: 4px;
+      border: 1px solid var(--accent);
+      background: #0e1015;
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      outline: none;
+      user-select: text;
+    }
+
+    .folder-count {
+      font-size: 10.5px;
+      color: var(--text-muted);
+      padding: 0 4px;
+      flex-shrink: 0;
+      transition: opacity var(--ease);
+    }
+
+    .folder-actions {
+      display: none;
+      align-items: center;
+      gap: 1px;
+      flex-shrink: 0;
+    }
+
+    .folder-row:hover .folder-actions {
+      display: flex;
+    }
+
+    .folder-row:hover .folder-count {
+      display: none;
+    }
+
+    .row-action-btn {
+      width: 20px;
+      height: 20px;
+      border: none;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--text-secondary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background var(--ease), color var(--ease);
+    }
+
+    .row-action-btn:hover {
+      background: rgba(255, 255, 255, 0.1);
+      color: var(--text-primary);
+    }
+
+    .row-action-btn svg {
+      width: 13px;
+      height: 13px;
+    }
+
+    .folder-children {
+      margin-left: 12px;
+      padding-left: 7px;
+      border-left: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      margin-top: 1px;
+      margin-bottom: 2px;
+    }
+
+    .folder-empty-hint {
+      font-size: 11px;
+      color: var(--text-muted);
+      padding: 5px 8px;
+      border-radius: var(--radius-sm);
+      border: 1px dashed transparent;
+      cursor: pointer;
+      transition: background var(--ease), color var(--ease), border-color var(--ease);
+    }
+
+    .folder-empty-hint:hover {
+      background: rgba(255, 255, 255, 0.03);
+      color: var(--text-secondary);
+    }
+
+    /* Tab Rows */
+    .tab-list {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      min-height: 24px;
+      border-radius: var(--radius-md);
+      transition: background var(--ease), box-shadow var(--ease);
+    }
+
+    .tab-row {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      height: 30px;
+      padding: 0 6px 0 8px;
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      transition: background var(--ease), opacity var(--ease);
+    }
+
+    .tab-row:hover {
+      background: var(--bg-hover);
+    }
+
+    .tab-row.active {
+      background: var(--bg-active);
+    }
+
+    .tab-row.active::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 5px;
+      bottom: 5px;
+      width: 2.5px;
+      border-radius: 99px;
+      background: var(--accent);
+    }
+
+    .tab-row.dragging {
+      opacity: 0.35;
+    }
+
+    .tab-row.unloaded .tab-title {
+      opacity: 0.68;
+    }
+
+    .favicon-wrap {
+      position: relative;
+      width: 16px;
+      height: 16px;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .favicon-img {
+      width: 15px;
+      height: 15px;
+      border-radius: 3px;
+      object-fit: contain;
+      display: block;
+    }
+
+    .favicon-fallback {
+      width: 15px;
+      height: 15px;
+      border-radius: 4px;
+      background: rgba(255, 255, 255, 0.07);
+      color: var(--text-secondary);
+      font-size: 9.5px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      text-transform: uppercase;
+    }
+
+    .favicon-fallback svg {
+      width: 12px;
+      height: 12px;
+      color: var(--text-muted);
+    }
+
+    .spinner {
+      width: 14px;
+      height: 14px;
+      border: 1.8px solid rgba(99, 102, 241, 0.25);
+      border-top-color: #818cf8;
+      border-radius: 50%;
+      animation: spin 650ms linear infinite;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .tab-title {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 12.5px;
+      color: var(--text-primary);
+    }
+
+    .tab-row:not(.active) .tab-title {
+      color: #cfd5e2;
+    }
+
+    .unloaded-dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      border: 1px solid var(--text-muted);
+      flex-shrink: 0;
+      opacity: 0.7;
+    }
+
+    .tab-row:hover .unloaded-dot {
+      display: none;
+    }
+
+    .tab-close-btn {
+      width: 19px;
+      height: 19px;
+      border: none;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--text-muted);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background var(--ease), color var(--ease);
+    }
+
+    .tab-row:hover .tab-close-btn,
+    .tab-row.active:hover .tab-close-btn {
+      display: inline-flex;
+    }
+
+    .tab-close-btn:hover {
+      background: rgba(255, 255, 255, 0.11);
+      color: var(--text-primary);
+    }
+
+    .tab-close-btn svg {
+      width: 12px;
+      height: 12px;
+    }
+
+    /* Drag & Drop Visual Indicators */
+    .drop-inside {
+      background: rgba(99, 102, 241, 0.16) !important;
+      border-color: rgba(99, 102, 241, 0.65) !important;
+      box-shadow: inset 0 0 0 1px rgba(99, 102, 241, 0.35);
+    }
+
+    .drop-before::after,
+    .drop-after::after {
+      content: "";
+      position: absolute;
+      left: 6px;
+      right: 6px;
+      height: 2px;
+      border-radius: 99px;
+      background: #818cf8;
+      pointer-events: none;
+      z-index: 5;
+      box-shadow: 0 0 6px rgba(99, 102, 241, 0.75);
+    }
+
+    .drop-before::after {
+      top: -1px;
+    }
+
+    .drop-after::after {
+      bottom: -1px;
+    }
+
+    .unfiled-empty {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      padding: 10px 8px;
+      text-align: center;
+      border-radius: var(--radius-md);
+      border: 1px dashed var(--border-subtle);
+      transition: border-color var(--ease), background var(--ease), color var(--ease);
+    }
+
+    .empty-filter-state {
+      text-align: center;
+      padding: 20px 12px;
+      color: var(--text-muted);
+      font-size: 12px;
+    }
+
+    /* Footer */
+    .footer {
+      flex-shrink: 0;
+      height: 30px;
+      padding: 0 10px;
+      border-top: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-muted);
+      background: rgba(0, 0, 0, 0.16);
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--success);
+      box-shadow: 0 0 6px rgba(16, 185, 129, 0.55);
+    }
+
+    .status-dot.saving {
+      background: #f59e0b;
+      box-shadow: 0 0 6px rgba(245, 158, 11, 0.55);
+    }
+
+    .status-dot.error {
+      background: var(--danger);
+      box-shadow: 0 0 6px rgba(244, 63, 94, 0.55);
+    }
+
+    /* Custom Context Menu */
+    .ctx-menu {
+      position: fixed;
+      z-index: 1000;
+      width: 216px;
+      max-width: calc(100vw - 12px);
+      background: #1a1d26;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-lg);
+      padding: 5px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.03);
+      display: none;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .ctx-menu.open {
+      display: flex;
+    }
+
+    .ctx-item {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 8px;
+      border: none;
+      border-radius: var(--radius-sm);
+      background: transparent;
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 12px;
+      text-align: left;
+      cursor: pointer;
+      transition: background var(--ease), color var(--ease);
+    }
+
+    .ctx-item:hover {
+      background: var(--bg-hover);
+    }
+
+    .ctx-item.danger {
+      color: #fb7185;
+    }
+
+    .ctx-item.danger:hover {
+      background: rgba(244, 63, 94, 0.14);
+      color: #fda4af;
+    }
+
+    .ctx-item svg {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+      color: var(--text-secondary);
+    }
+
+    .ctx-item.danger svg {
+      color: #fb7185;
+    }
+
+    .ctx-divider {
+      height: 1px;
+      background: var(--border-subtle);
+      margin: 3px 4px;
+    }
+
+    .ctx-section-label {
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      padding: 4px 8px 2px;
+    }
+
+    .ctx-swatches {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 5px 8px 6px;
+    }
+
+    .ctx-folder-list {
+      max-height: 156px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+
+    .ctx-folder-list::-webkit-scrollbar {
+      width: 4px;
+    }
+
+    .ctx-folder-list::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.14);
+      border-radius: 99px;
+    }
+
+    .ctx-folder-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .ctx-folder-label {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .ctx-check {
+      color: var(--neon-primary);
+      font-size: 11px;
+      flex-shrink: 0;
+    }
+
+    /* ======================================================================
+       CYBERPUNK SMOOTH WINAMP DECK OVERRIDES
+       ====================================================================== */
+    :root {
+      --bg-sidebar: var(--chassis-bg);
+      --bg-surface: var(--chassis-inset-2);
+      --bg-elevated: var(--chassis-inset-2);
+      --bg-hover: var(--row-hover);
+      --bg-active: rgba(var(--neon-primary-rgb), 0.16);
+      --accent: var(--neon-primary);
+      --accent-soft: rgba(var(--neon-primary-rgb), 0.25);
+      --danger: var(--neon-secondary);
+      --success: var(--neon-ok);
+    }
+
+    html, body {
+      background: var(--chassis-bg);
+      font-family: var(--font-ui);
+    }
+
+    #app {
+      background-color: var(--chassis-bg);
+      background-image:
+        repeating-linear-gradient(
+          135deg,
+          rgba(255, 255, 255, 0.015) 0px,
+          rgba(255, 255, 255, 0.015) 1px,
+          transparent 1px,
+          transparent 5px
+        ),
+        var(--chassis-panel);
+      border-right: 1px solid var(--border-subtle);
+      box-shadow: inset -1px 0 0 var(--bevel-dark), inset 1px 0 0 var(--bevel-light);
+    }
+
+    .header {
+      padding: 8px 9px 9px;
+      gap: 7px;
+      border-bottom: 1px solid var(--border-subtle);
+      box-shadow: 0 1px 0 var(--bevel-light);
+      background: var(--chassis-plate);
+    }
+
+    .winamp-titlebar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      height: 22px;
+    }
+
+    .brand-mono {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 800;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--neon-primary);
+      text-shadow: var(--lcd-glow);
+      flex-shrink: 0;
+    }
+
+    .mini-hw-btn {
+      height: 20px;
+      padding: 0 6px;
+      border-radius: 3px;
+      font-family: var(--font-mono);
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .mini-hw-btn.active {
+      color: var(--neon-primary);
+      border-color: var(--neon-primary);
+      box-shadow: 0 0 8px rgba(var(--neon-primary-rgb), 0.35);
+    }
+
+    /* Recessed Winamp LCD Telemetry Deck */
+    .deck-lcd {
+      contain: layout style paint;
+      border-radius: 4px;
+      padding: 6px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      clip-path: polygon(
+        6px 0, 100% 0, 100% calc(100% - 6px),
+        calc(100% - 6px) 100%, 0 100%, 0 6px
+      );
+    }
+
+    .lcd-top-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      position: relative;
+      z-index: 2;
+    }
+
+    .lcd-metrics {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      min-width: 0;
+    }
+
+    .lcd-clock {
+      font-family: var(--font-mono);
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: var(--lcd-text);
+      text-shadow: var(--lcd-glow);
+      line-height: 1.05;
+    }
+
+    .lcd-sub {
+      font-family: var(--font-mono);
+      font-size: 9px;
+      letter-spacing: 0.09em;
+      color: var(--lcd-dim);
+      text-transform: uppercase;
+    }
+
+    .lcd-eq-box {
+      width: 112px;
+      height: 28px;
+      flex-shrink: 0;
+      cursor: pointer;
+      position: relative;
+    }
+
+    #sidebar-eq {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .lcd-ticker-wrap {
+      position: relative;
+      z-index: 2;
+      overflow: hidden;
+      white-space: nowrap;
+      border-top: 1px solid rgba(var(--neon-primary-rgb), 0.14);
+      padding-top: 4px;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .lcd-play-glyph {
+      color: var(--neon-secondary);
+      font-size: 9px;
+      text-shadow: 0 0 6px rgba(var(--neon-secondary-rgb), 0.8);
+      flex-shrink: 0;
+    }
+
+    .lcd-ticker {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      letter-spacing: 0.05em;
+      color: var(--lcd-text);
+      text-shadow: 0 0 6px rgba(var(--neon-primary-rgb), 0.45);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+    }
+
+    /* Expandable Winamp Skin Cartridge Tray */
+    .skin-drawer {
+      display: none;
+      grid-template-columns: 1fr 1fr;
+      gap: 5px;
+      padding: 6px;
+      border-radius: 4px;
+      background: var(--chassis-inset);
+      border: 1px solid var(--border-subtle);
+      box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.85);
+    }
+
+    .skin-drawer.open {
+      display: grid;
+    }
+
+    .skin-pill {
+      height: 24px;
+      padding: 0 7px;
+      border-radius: 3px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      cursor: pointer;
+      color: var(--text-secondary);
+    }
+
+    .skin-pill.active {
+      color: var(--neon-primary);
+      border-color: var(--neon-primary);
+      box-shadow: 0 0 10px rgba(var(--neon-primary-rgb), 0.30);
+    }
+
+    .skin-pill-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+
+    /* Beveled Winamp Hardware Deck Controls */
+    .deck-controls {
+      display: grid;
+      grid-template-columns: 1fr 1fr auto;
+      gap: 4px;
+    }
+
+    .deck-btn {
+      height: 26px;
+      padding: 0 8px;
+      border-radius: 3px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      cursor: pointer;
+    }
+
+    .deck-btn svg {
+      width: 12px;
+      height: 12px;
+      display: block;
+    }
+
+    .deck-btn:disabled {
+      opacity: 0.3;
+      cursor: default;
+      box-shadow: none;
+    }
+
+    /* Recessed LCD Filter Input */
+    .search-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+
+    .search-input {
+      background: var(--chassis-inset) !important;
+      border: 1px solid var(--border-subtle) !important;
+      border-radius: 4px !important;
+      font-family: var(--font-mono) !important;
+      font-size: 11.5px !important;
+      color: var(--lcd-text) !important;
+      box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.8), 0 1px 0 var(--bevel-light);
+    }
+
+    .search-input::placeholder {
+      color: var(--lcd-dim) !important;
+    }
+
+    .search-input:focus {
+      border-color: var(--neon-primary) !important;
+      box-shadow:
+        inset 0 2px 6px rgba(0, 0, 0, 0.85),
+        0 0 10px rgba(var(--neon-primary-rgb), 0.25) !important;
+    }
+
+    .scroll-area::-webkit-scrollbar-thumb {
+      background: rgba(var(--neon-primary-rgb), 0.22);
+    }
+
+    .section-title {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      color: var(--text-muted);
+    }
+
+    /* Chamfered Cyber Folder Cartridges */
+    .folder-row {
+      contain: layout style paint;
+      border-radius: 4px;
+      border: 1px solid rgba(255, 255, 255, 0.04);
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.03), rgba(0, 0, 0, 0.12));
+      margin-bottom: 2px;
+      transition: background var(--ease-cyber), border-color var(--ease-cyber), box-shadow var(--ease-cyber);
+    }
+
+    .folder-row:hover {
+      background: var(--row-hover);
+      border-color: rgba(var(--neon-primary-rgb), 0.26);
+    }
+
+    .folder-name {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 650;
+      letter-spacing: 0.03em;
+    }
+
+    .folder-count {
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      background: var(--chassis-inset);
+      border: 1px solid var(--border-subtle);
+      color: var(--neon-primary);
+      border-radius: 3px;
+      padding: 1px 5px;
+    }
+
+    /* Tactile Cyber Channel Strips (Tabs) */
+    .tab-row {
+      contain: layout style paint;
+      border-radius: 4px;
+      border: 1px solid transparent;
+      transition: background var(--ease-cyber), border-color var(--ease-cyber), box-shadow var(--ease-cyber), transform 100ms ease;
+    }
+
+    .tab-row:hover {
+      background: var(--row-hover);
+      border-color: rgba(var(--neon-primary-rgb), 0.18);
+    }
+
+    .tab-row.active {
+      background: var(--row-active);
+      border-color: rgba(var(--neon-primary-rgb), 0.36);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.08),
+        0 0 12px rgba(var(--neon-primary-rgb), 0.14);
+    }
+
+    .tab-row.active::before {
+      background: var(--neon-primary) !important;
+      box-shadow: 0 0 8px var(--neon-primary);
+      width: 3px;
+    }
+
+    .tab-row.unloaded .tab-title {
+      opacity: 0.68;
+    }
+
+    .pinned-chip {
+      background: var(--btn-bg);
+      border: 1px solid var(--border-subtle);
+      border-radius: 4px;
+      box-shadow: inset 0 1px 0 var(--bevel-light), 0 1px 3px rgba(0, 0, 0, 0.4);
+    }
+
+    .pinned-chip.active {
+      background: var(--row-active);
+      border-color: var(--neon-primary);
+      box-shadow: 0 0 10px rgba(var(--neon-primary-rgb), 0.28);
+    }
+
+    /* Drop beam highlights */
+    .drop-target-folder,
+    .drop-target-zone {
+      background: rgba(var(--neon-primary-rgb), 0.14) !important;
+      border-color: var(--neon-primary) !important;
+      box-shadow: 0 0 12px rgba(var(--neon-primary-rgb), 0.35) !important;
+    }
+
+    .drop-before::after,
+    .drop-after::after {
+      background: var(--neon-primary) !important;
+      box-shadow: 0 0 8px var(--neon-primary) !important;
+    }
+
+    /* Inline folder creator card */
+    .inline-create-box {
+      background: var(--chassis-inset-2);
+      border: 1px solid var(--border-strong);
+      border-radius: 5px;
+      box-shadow: 0 0 14px rgba(var(--neon-primary-rgb), 0.15);
+    }
+
+    /* Holographic Context Menu */
+    .ctx-menu {
+      background: var(--chassis-bg);
+      background-image: var(--chassis-panel);
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      box-shadow:
+        0 14px 36px rgba(0, 0, 0, 0.72),
+        0 0 18px rgba(var(--neon-primary-rgb), 0.16);
+    }
+
+    .ctx-item {
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+
+    .ctx-item:hover {
+      background: var(--row-hover);
+      color: var(--neon-primary);
+    }
+
+    /* Hardware Footer */
+    .footer {
+      height: 28px;
+      background: var(--chassis-inset);
+      border-top: 1px solid var(--border-subtle);
+      box-shadow: inset 0 1px 0 var(--bevel-light);
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      gap: 6px;
+    }
+
+    .sleep-bg-btn {
+      height: 19px;
+      padding: 0 6px;
+      border-radius: 3px;
+      font-family: var(--font-mono);
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      cursor: pointer;
+      display: none;
+      align-items: center;
+      gap: 3px;
+      color: var(--neon-primary);
+      flex-shrink: 0;
+    }
+
+    .sleep-bg-btn.visible {
+      display: inline-flex;
+    }
+
+    .pip-tab-badge {
+      padding: 1px 5px;
+      border-radius: 3px;
+      font-family: var(--font-mono);
+      font-size: 8.5px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      color: var(--neon-primary);
+      background: rgba(var(--neon-primary-rgb), 0.14);
+      border: 1px solid rgba(var(--neon-primary-rgb), 0.45);
+      box-shadow: 0 0 8px rgba(var(--neon-primary-rgb), 0.35);
+      flex-shrink: 0;
+    }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <header class="header">
+      <div class="winamp-titlebar">
+        <span id="deck-led" class="cyber-led"></span>
+        <span class="brand-mono">ROWSER // 2.099</span>
+        <span class="winamp-grip"></span>
+        <button id="btn-settings" class="mini-hw-btn cyber-btn" title="Settings &amp; Skins (Ctrl+,)" aria-label="Settings">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+        </button>
+        <button id="btn-collapse" class="mini-hw-btn cyber-btn" title="Collapse Sidebar (Ctrl+B)" aria-label="Collapse Sidebar">
+          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M10.5 3.5 5.5 8l5 4.5"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="deck-lcd cyber-lcd" id="deck-lcd">
+        <div class="lcd-top-row">
+          <div class="lcd-metrics">
+            <div class="lcd-clock" id="lcd-clock">00:00:00</div>
+            <div class="lcd-sub" id="lcd-sub">FLD 00 · TAB 00</div>
+          </div>
+          <div class="lcd-eq-box" id="lcd-eq-box" title="Click to switch visualizer (Bars / Wave / Off)">
+            <canvas id="sidebar-eq"></canvas>
+          </div>
+        </div>
+        <div class="lcd-ticker-wrap">
+          <span class="lcd-play-glyph">&#9654;</span>
+          <span class="lcd-ticker" id="lcd-ticker">ROWSER DECK READY</span>
+        </div>
+      </div>
+
+      <div class="deck-controls">
+        <button id="btn-new-folder" class="deck-btn cyber-btn" title="New Folder (Ctrl+Shift+F)" aria-label="New Folder">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.3a1 1 0 0 1 .78.38l.84 1.04a1 1 0 0 0 .78.38H12.5A1.5 1.5 0 0 1 14 6.3v5.2a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z"/>
+            <path d="M8 7.2v3.6M6.2 9h3.6"/>
+          </svg>
+          <span>+ FLD</span>
+        </button>
+        <button id="btn-new-tab" class="deck-btn cyber-btn" title="New Tab (Ctrl+T)" aria-label="New Tab">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+            <path d="M8 3.2v9.6M3.2 8h9.6"/>
+          </svg>
+          <span>+ TAB</span>
+        </button>
+        <button id="btn-reopen" class="deck-btn cyber-btn" title="Reopen Closed Tab (Ctrl+Shift+T)" aria-label="Reopen Closed Tab" disabled>
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3.5 6.5H7M3.5 6.5V3"/>
+            <path d="M3.8 6.4A5 5 0 1 1 4 10.5"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="search-wrap">
+        <svg class="search-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+          <circle cx="7" cy="7" r="4.5"/>
+          <path d="M10.5 10.5 13.8 13.8"/>
+        </svg>
+        <input id="filter-input" class="search-input" type="text" placeholder="FILTER DECK..." autocomplete="off" spellcheck="false" />
+        <button id="filter-clear" class="search-clear" title="Clear filter" aria-label="Clear filter">
+          <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+            <path d="M3 3l6 6M9 3 3 9"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <main id="scroll-area" class="scroll-area"></main>
+
+    <footer class="footer">
+      <span id="footer-counts">0 tabs · 0 folders</span>
+      <button id="btn-sleep-bg" class="sleep-bg-btn cyber-btn" title="Hibernate background tabs to free RAM">&#9889; SLEEP</button>
+      <span class="status-pill">
+        <span id="status-dot" class="status-dot"></span>
+        <span id="status-text">Saved</span>
+      </span>
+    </footer>
+  </div>
+
+  <div id="ctx-menu" class="ctx-menu" role="menu"></div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      const FOLDER_COLORS = [
+        { hex: "#00f0ff", name: "Neon Cyan" },
+        { hex: "#ff2a85", name: "Plasma Pink" },
+        { hex: "#39ff14", name: "Phosphor Green" },
+        { hex: "#ffbe0b", name: "Cyber Amber" },
+        { hex: "#b266ff", name: "Ultraviolet" },
+        { hex: "#2ef2c6", name: "Ghost Mint" },
+        { hex: "#f43f5e", name: "Crimson" },
+        { hex: "#6366f1", name: "Indigo" }
+      ];
+
+      const SKINS = [
+        { id: "neon-deck", label: "NEON DECK", colors: ["#00f0ff", "#ff2a85"] },
+        { id: "winamp-2099", label: "WINAMP 2099", colors: ["#39ff14", "#ffb800"] },
+        { id: "arasaka-gold", label: "KURO GOLD", colors: ["#ffbe0b", "#ff2e4c"] },
+        { id: "ghost-shell", label: "GHOST MATRIX", colors: ["#2ef2c6", "#b266ff"] }
+      ];
+
+      // IPC Bridge
+      const pendingCmds = [];
+      let hasSynced = false;
+
+      function flushPending() {
+        if (typeof window.__rowserSend !== "function") return false;
+        while (pendingCmds.length > 0) {
+          const cmd = pendingCmds.shift();
+          try {
+            window.__rowserSend(JSON.stringify(cmd));
+          } catch (err) {
+            console.error("[Rowser sidebar] send error:", err);
+          }
+        }
+        return true;
+      }
+
+      function sendCmd(cmd) {
+        if (typeof window.__rowserSend === "function") {
+          try {
+            window.__rowserSend(JSON.stringify(cmd));
+            return true;
+          } catch (err) {
+            console.error("[Rowser sidebar] send error:", err);
+            return false;
+          }
+        }
+        pendingCmds.push(cmd);
+        return false;
+      }
+
+      // Application State
+      let state = {
+        folders: [],
+        tabs: [],
+        runtime: {},
+        active_tab_id: null,
+        sidebar_collapsed: false,
+        sidebar_width: 286,
+        can_reopen_closed: false,
+        save_status: "saved",
+        skin: "neon-deck",
+        auto_pip: true,
+        pip: { tab_id: null }
+      };
+
+      let eqMode = 0; // 0 = Winamp bars, 1 = smooth cyber wave, 2 = off
+      let eqBoost = 0;
+      let lastActiveIdForPulse = null;
+
+      let filterQuery = "";
+      let inlineCreate = null; // { parentId: string | null, name: string, color: string }
+      let renamingFolder = null; // { id: string, value: string }
+      let dragState = null; // { kind: "tab" | "folder", id: string }
+      let activeDropEl = null;
+      let activeDropClass = null;
+
+      // DOM Refs
+      const scrollArea = document.getElementById("scroll-area");
+      const filterInput = document.getElementById("filter-input");
+      const filterClear = document.getElementById("filter-clear");
+      const btnNewFolder = document.getElementById("btn-new-folder");
+      const btnNewTab = document.getElementById("btn-new-tab");
+      const btnReopen = document.getElementById("btn-reopen");
+      const btnCollapse = document.getElementById("btn-collapse");
+      const footerCounts = document.getElementById("footer-counts");
+      const statusDot = document.getElementById("status-dot");
+      const statusText = document.getElementById("status-text");
+      const ctxMenu = document.getElementById("ctx-menu");
+      const deckLed = document.getElementById("deck-led");
+      const btnSettings = document.getElementById("btn-settings");
+      const lcdClock = document.getElementById("lcd-clock");
+      const lcdSub = document.getElementById("lcd-sub");
+      const lcdTicker = document.getElementById("lcd-ticker");
+      const lcdEqBox = document.getElementById("lcd-eq-box");
+      const sidebarEq = document.getElementById("sidebar-eq");
+      const btnSleepBg = document.getElementById("btn-sleep-bg");
+
+      let eqC1 = "#00f0ff";
+      let eqC2 = "#ff2a85";
+      let eqGrad = null;
+      let eqGradDirty = true;
+      let eqWidth = 0;
+      let eqHeight = 0;
+      let eqDpr = window.devicePixelRatio || 1;
+      let eqRafId = null;
+      let lastRenderedHtml = null;
+      const eqCtx = sidebarEq.getContext("2d", { alpha: true, desynchronized: true });
+
+      function applySkinDeck() {
+        const current = SKINS.find((s) => s.id === state.skin) || SKINS[0];
+        document.documentElement.setAttribute("data-skin", current.id);
+        eqC1 = current.colors[0];
+        eqC2 = current.colors[1];
+        eqGradDirty = true;
+      }
+
+      function updateDeckLcd() {
+        const pad2 = (n) => String(n).padStart(2, "0");
+        const activeTab = state.tabs.find((t) => t.id === state.active_tab_id);
+        const anyLoading = Object.values(state.runtime || {}).some((r) => r && r.is_loading);
+        if (deckLed) {
+          deckLed.classList.toggle("pulsing", anyLoading || liveAudio.active);
+          deckLed.classList.toggle("secondary", anyLoading && !liveAudio.active);
+        }
+
+        if (state.active_tab_id !== lastActiveIdForPulse) {
+          lastActiveIdForPulse = state.active_tab_id;
+          eqBoost = 1.0;
+        }
+
+        if (liveAudio.active) {
+          const srcLabel = liveAudio.source || "LIVE";
+          lcdSub.textContent = "\u266A " + srcLabel + " \u00B7 TAB " + pad2(state.tabs.length);
+          if (liveAudio.track) {
+            lcdTicker.textContent = "\u266A " + srcLabel + " :: " + liveAudio.track;
+            lcdTicker.title = srcLabel + ": " + liveAudio.track;
+          } else {
+            const title = activeTab ? (activeTab.title || "NEW TAB").trim() : "LIVE AUDIO";
+            lcdTicker.textContent = "\u266A " + srcLabel + " :: " + title;
+            lcdTicker.title = title;
+          }
+          return;
+        }
+
+        lcdSub.textContent = "FLD " + pad2(state.folders.length) + " \u00B7 TAB " + pad2(state.tabs.length);
+
+        if (!activeTab) {
+          lcdTicker.textContent = "ROWSER DECK STANDBY";
+        } else {
+          let host = "";
+          try {
+            host = activeTab.url && !activeTab.url.startsWith("rowser://")
+              ? new URL(activeTab.url).hostname.replace(/^www\./, "").toUpperCase()
+              : "DECK";
+          } catch (_) {
+            host = "LINK";
+          }
+          const title = (activeTab.title || "NEW TAB").trim();
+          lcdTicker.textContent = host + " :: " + title;
+          lcdTicker.title = activeTab.url || title;
+        }
+      }
+
+      btnSettings.addEventListener("click", () => {
+        sendCmd({ type: "open_settings" });
+      });
+
+      lcdEqBox.addEventListener("click", () => {
+        eqMode = (eqMode + 1) % 3;
+        if (eqMode === 2) {
+          drawEqOffState();
+        } else {
+          ensureSidebarEqLoop();
+        }
+      });
+
+      btnSleepBg.addEventListener("click", () => {
+        sendCmd({ type: "suspend_inactive_tabs" });
+      });
+
+      function tickDeckClock() {
+        const now = new Date();
+        lcdClock.textContent =
+          String(now.getHours()).padStart(2, "0") + ":" +
+          String(now.getMinutes()).padStart(2, "0") + ":" +
+          String(now.getSeconds()).padStart(2, "0");
+      }
+
+      const EQ_BARS = 14;
+      const eqLevels = new Float32Array(EQ_BARS);
+      const eqPeaks = new Float32Array(EQ_BARS);
+      let eqPhase = 0;
+
+      // Live PipeWire/PulseAudio FFT + MPRIS Now-Playing state
+      const liveAudio = {
+        active: false,
+        bands: new Float32Array(24),
+        wave: new Float32Array(32),
+        smoothWave: new Float32Array(32),
+        source: "",
+        track: ""
+      };
+
+      window.__rowserAudio = function (bands, wave, active, source, track) {
+        const isActive = Boolean(active);
+        const nextSource = typeof source === "string" ? source : "";
+        const nextTrack = typeof track === "string" ? track : "";
+        const metaChanged =
+          liveAudio.active !== isActive ||
+          liveAudio.source !== nextSource ||
+          liveAudio.track !== nextTrack;
+
+        liveAudio.active = isActive;
+        liveAudio.source = nextSource;
+        liveAudio.track = nextTrack;
+
+        if (Array.isArray(bands)) {
+          const n = Math.min(bands.length, liveAudio.bands.length);
+          for (let i = 0; i < n; i++) liveAudio.bands[i] = bands[i] / 255;
+        }
+        if (Array.isArray(wave)) {
+          const n = Math.min(wave.length, liveAudio.wave.length);
+          for (let i = 0; i < n; i++) liveAudio.wave[i] = wave[i] / 127;
+        }
+        if (metaChanged) {
+          updateDeckLcd();
+        }
+      };
+
+      function resizeSidebarEq() {
+        eqDpr = window.devicePixelRatio || 1;
+        const rect = sidebarEq.getBoundingClientRect();
+        const w = Math.max(10, Math.floor(rect.width * eqDpr));
+        const h = Math.max(10, Math.floor(rect.height * eqDpr));
+        if (w !== eqWidth || h !== eqHeight) {
+          eqWidth = w;
+          eqHeight = h;
+          sidebarEq.width = w;
+          sidebarEq.height = h;
+          eqGradDirty = true;
+          if (eqMode === 2) drawEqOffState();
+        }
+      }
+
+      if (typeof ResizeObserver !== "undefined") {
+        new ResizeObserver(resizeSidebarEq).observe(sidebarEq);
+      }
+
+      function drawEqOffState() {
+        if (!eqWidth || !eqHeight) resizeSidebarEq();
+        eqCtx.clearRect(0, 0, eqWidth, eqHeight);
+        eqCtx.fillStyle = "rgba(255,255,255,0.22)";
+        eqCtx.font = Math.floor(9 * eqDpr) + "px monospace";
+        eqCtx.fillText("EQ OFF", 6 * eqDpr, eqHeight * 0.65);
+      }
+
+      function animateSidebarEq() {
+        eqRafId = null;
+        if (document.hidden || eqMode === 2) return;
+        if (!eqWidth || !eqHeight) resizeSidebarEq();
+
+        const w = eqWidth;
+        const h = eqHeight;
+        const dpr = eqDpr;
+
+        if (eqGradDirty) {
+          eqGrad = eqCtx.createLinearGradient(0, h, 0, 0);
+          eqGrad.addColorStop(0, eqC1);
+          eqGrad.addColorStop(0.75, eqC1);
+          eqGrad.addColorStop(1, eqC2);
+          eqGradDirty = false;
+        }
+
+        eqCtx.clearRect(0, 0, w, h);
+
+        const anyLoading = Object.values(state.runtime || {}).some((r) => r && r.is_loading);
+        eqBoost = Math.max(0, eqBoost - 0.025);
+        eqPhase += anyLoading ? 0.14 : (0.03 + eqBoost * 0.06);
+
+        if (eqMode === 0) {
+          const gap = 2 * dpr;
+          const bw = (w - gap * (EQ_BARS - 1)) / EQ_BARS;
+          const usableH = h - 3 * dpr;
+
+          eqCtx.fillStyle = eqGrad;
+          for (let i = 0; i < EQ_BARS; i++) {
+            let target;
+            if (liveAudio.active) {
+              // Map 24 real FFT log bands smoothly onto 14 sidebar bars
+              const fIdx = (i / (EQ_BARS - 1)) * (liveAudio.bands.length - 1);
+              const lo = Math.floor(fIdx);
+              const hi = Math.min(liveAudio.bands.length - 1, lo + 1);
+              const frac = fIdx - lo;
+              const sample = liveAudio.bands[lo] * (1 - frac) + liveAudio.bands[hi] * frac;
+              target = Math.max(0.05, Math.min(0.98, sample));
+              const alpha = target > eqLevels[i] ? 0.55 : 0.24;
+              eqLevels[i] += (target - eqLevels[i]) * alpha;
+            } else {
+              // Subtle low standby shimmer when quiet; bursts when tab loads
+              const idleEnergy = anyLoading ? 0.72 : (0.14 + eqBoost * 0.28);
+              target = Math.max(
+                0.04,
+                Math.min(
+                  0.9,
+                  (0.35 + 0.30 * Math.sin(eqPhase * 1.2 + i * 0.55) + 0.18 * Math.cos(eqPhase * 0.8 - i * 0.4)) * idleEnergy
+                )
+              );
+              eqLevels[i] += (target - eqLevels[i]) * 0.18;
+            }
+
+            if (eqLevels[i] > eqPeaks[i]) eqPeaks[i] = eqLevels[i];
+            else eqPeaks[i] = Math.max(eqLevels[i], eqPeaks[i] - (liveAudio.active ? 0.014 : 0.02));
+
+            const bh = eqLevels[i] * usableH;
+            eqCtx.fillRect(i * (bw + gap), h - bh, bw, bh);
+          }
+
+          eqCtx.fillStyle = eqC2;
+          for (let i = 0; i < EQ_BARS; i++) {
+            const py = h - eqPeaks[i] * usableH - 2 * dpr;
+            eqCtx.fillRect(i * (bw + gap), Math.max(0, py), bw, 1.8 * dpr);
+          }
+        } else {
+          eqCtx.beginPath();
+          if (liveAudio.active) {
+            const n = liveAudio.wave.length;
+            const amp = h * 0.44;
+            for (let i = 0; i < n; i++) {
+              liveAudio.smoothWave[i] += (liveAudio.wave[i] - liveAudio.smoothWave[i]) * 0.45;
+              const x = (i / (n - 1)) * w;
+              const y = h * 0.5 - liveAudio.smoothWave[i] * amp;
+              if (i === 0) eqCtx.moveTo(x, y);
+              else eqCtx.lineTo(x, y);
+            }
+          } else {
+            const step = 2.5 * dpr;
+            const amp = h * (anyLoading ? 0.28 : 0.08);
+            for (let x = 0; x <= w; x += step) {
+              const t = (x / w) * Math.PI * 3.5;
+              const y = h * 0.5 + Math.sin(t + eqPhase * 1.6) * amp * Math.cos(t * 0.4 - eqPhase);
+              if (x === 0) eqCtx.moveTo(x, y);
+              else eqCtx.lineTo(x, y);
+            }
+          }
+          eqCtx.strokeStyle = eqC1;
+          eqCtx.lineWidth = 1.6 * dpr;
+          eqCtx.stroke();
+        }
+
+        eqRafId = requestAnimationFrame(animateSidebarEq);
+      }
+
+      function ensureSidebarEqLoop() {
+        if (!document.hidden && eqMode !== 2 && eqRafId === null) {
+          eqRafId = requestAnimationFrame(animateSidebarEq);
+        }
+      }
+
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) {
+          resizeSidebarEq();
+          ensureSidebarEqLoop();
+        }
+      });
+
+      // Utilities
+      function escapeHtml(str) {
+        return String(str == null ? "" : str)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function safeColor(hex) {
+        if (typeof hex === "string" && /^#[0-9a-fA-F]{3,8}$/.test(hex.trim())) {
+          return hex.trim();
+        }
+        return "#6366f1";
+      }
+
+      function isSafeFaviconUrl(url) {
+        if (typeof url !== "string" || !url) return false;
+        const lower = url.trim().toLowerCase();
+        return (
+          lower.startsWith("https://") ||
+          lower.startsWith("http://") ||
+          lower.startsWith("data:image/") ||
+          lower.startsWith("rowser://")
+        );
+      }
+
+      function getTabDisplayTitle(tab) {
+        if (tab.title && tab.title.trim()) return tab.title.trim();
+        if (tab.url && tab.url.trim()) {
+          if (tab.url === "rowser://newtab") return "New Tab";
+          try {
+            return new URL(tab.url).hostname || tab.url;
+          } catch (_) {
+            return tab.url;
+          }
+        }
+        return "New Tab";
+      }
+
+      function getTabMonogram(tab) {
+        const title = getTabDisplayTitle(tab);
+        if (tab.url === "rowser://newtab") return null;
+        const match = title.match(/[A-Za-z0-9]/);
+        return match ? match[0].toUpperCase() : null;
+      }
+
+      function sortByOrder(items) {
+        return items.slice().sort((a, b) => (a.order || 0) - (b.order || 0));
+      }
+
+      function buildFolderIndex() {
+        const byId = new Map();
+        const childrenByParent = new Map();
+        childrenByParent.set(null, []);
+
+        for (const f of state.folders) {
+          byId.set(f.id, f);
+          if (!childrenByParent.has(f.id)) childrenByParent.set(f.id, []);
+        }
+        for (const f of state.folders) {
+          const parentKey = f.parent_id && byId.has(f.parent_id) && f.parent_id !== f.id ? f.parent_id : null;
+          if (!childrenByParent.has(parentKey)) childrenByParent.set(parentKey, []);
+          childrenByParent.get(parentKey).push(f);
+        }
+        for (const [k, list] of childrenByParent.entries()) {
+          childrenByParent.set(k, sortByOrder(list));
+        }
+
+        const tabsByFolder = new Map();
+        tabsByFolder.set(null, []);
+        for (const f of state.folders) tabsByFolder.set(f.id, []);
+        const pinnedTabs = [];
+
+        for (const t of sortByOrder(state.tabs)) {
+          if (t.pinned) {
+            pinnedTabs.push(t);
+            continue;
+          }
+          const fid = t.folder_id && byId.has(t.folder_id) ? t.folder_id : null;
+          tabsByFolder.get(fid).push(t);
+        }
+
+        return { byId, childrenByParent, tabsByFolder, pinnedTabs };
+      }
+
+      function isFolderDescendant(ancestorId, candidateId, byId) {
+        let cur = candidateId;
+        const seen = new Set();
+        while (cur && !seen.has(cur)) {
+          if (cur === ancestorId) return true;
+          seen.add(cur);
+          const f = byId.get(cur);
+          cur = f ? f.parent_id : null;
+        }
+        return false;
+      }
+
+      function countTabsInFolderTree(folderId, index, seen) {
+        if (seen.has(folderId)) return 0;
+        seen.add(folderId);
+        let total = (index.tabsByFolder.get(folderId) || []).length;
+        const children = index.childrenByParent.get(folderId) || [];
+        for (const child of children) {
+          total += countTabsInFolderTree(child.id, index, seen);
+        }
+        return total;
+      }
+
+      function matchesQuery(text, q) {
+        if (!q) return true;
+        return String(text || "").toLowerCase().includes(q);
+      }
+
+      function tabMatchesQuery(tab, q) {
+        if (!q) return true;
+        return matchesQuery(tab.title, q) || matchesQuery(tab.url, q);
+      }
+
+      function folderHasMatch(folderId, q, index, seen) {
+        if (!q) return true;
+        if (seen.has(folderId)) return false;
+        seen.add(folderId);
+        const folder = index.byId.get(folderId);
+        if (!folder) return false;
+        if (matchesQuery(folder.name, q)) return true;
+        const tabs = index.tabsByFolder.get(folderId) || [];
+        if (tabs.some((t) => tabMatchesQuery(t, q))) return true;
+        const children = index.childrenByParent.get(folderId) || [];
+        return children.some((c) => folderHasMatch(c.id, q, index, seen));
+      }
+
+      // SVG Builders
+      function svgGlobe() {
+        return '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35"><circle cx="8" cy="8" r="5.8"/><path d="M2.5 8h11M8 2.2a8.2 8.2 0 0 1 0 11.6M8 2.2a8.2 8.2 0 0 0 0 11.6"/></svg>';
+      }
+
+      function svgSparkle() {
+        return '<svg viewBox="0 0 16 16" fill="none" stroke="#818cf8" stroke-width="1.4" stroke-linejoin="round"><path d="M8 2.2 9.4 6.6 13.8 8 9.4 9.4 8 13.8 6.6 9.4 2.2 8 6.6 6.6 8 2.2Z"/></svg>';
+      }
+
+      function svgFolder(color, open) {
+        const c = safeColor(color);
+        if (open) {
+          return '<svg viewBox="0 0 16 16" fill="none"><path d="M2 4.6A1.6 1.6 0 0 1 3.6 3h2.2a1 1 0 0 1 .78.38l.74.92a1 1 0 0 0 .78.38h4.3A1.6 1.6 0 0 1 14 6.28v5.12A1.6 1.6 0 0 1 12.4 13H3.6A1.6 1.6 0 0 1 2 11.4V4.6Z" fill="' + c + '" fill-opacity="0.22" stroke="' + c + '" stroke-width="1.35"/></svg>';
+        }
+        return '<svg viewBox="0 0 16 16" fill="none"><path d="M2 4.6A1.6 1.6 0 0 1 3.6 3h2.2a1 1 0 0 1 .78.38l.74.92a1 1 0 0 0 .78.38h4.3A1.6 1.6 0 0 1 14 6.28v5.12A1.6 1.6 0 0 1 12.4 13H3.6A1.6 1.6 0 0 1 2 11.4V4.6Z" fill="' + c + '" fill-opacity="0.34" stroke="' + c + '" stroke-width="1.35"/></svg>';
+      }
+
+      function svgChevron() {
+        return '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2.75 7.75 6 4.5 9.25"/></svg>';
+      }
+
+      function svgPlus() {
+        return '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.5v9M3.5 8h9"/></svg>';
+      }
+
+      function svgDots() {
+        return '<svg viewBox="0 0 16 16" fill="currentColor"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg>';
+      }
+
+      function svgClose() {
+        return '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 3l6 6M9 3 3 9"/></svg>';
+      }
+
+      function renderFaviconHtml(tab) {
+        const rt = state.runtime && state.runtime[tab.id];
+        if (rt && rt.is_loading) {
+          return '<span class="favicon-wrap"><span class="spinner" aria-label="Loading"></span></span>';
+        }
+        const isNewTab = tab.url === "rowser://newtab";
+        const monogram = getTabMonogram(tab);
+        const fallbackInner = isNewTab
+          ? svgSparkle()
+          : monogram
+            ? escapeHtml(monogram)
+            : svgGlobe();
+
+        if (isSafeFaviconUrl(tab.favicon_url)) {
+          return (
+            '<span class="favicon-wrap">' +
+              '<img class="favicon-img" src="' + escapeHtml(tab.favicon_url) + '" alt="" data-fallback="1" />' +
+              '<span class="favicon-fallback" style="display:none">' + fallbackInner + '</span>' +
+            '</span>'
+          );
+        }
+
+        return (
+          '<span class="favicon-wrap">' +
+            '<span class="favicon-fallback">' + fallbackInner + '</span>' +
+          '</span>'
+        );
+      }
+
+      function renderInlineCreatorHtml(parentId) {
+        if (!inlineCreate || inlineCreate.parentId !== parentId) return "";
+        const swatches = FOLDER_COLORS.map((c) => {
+          const sel = inlineCreate.color === c.hex ? " selected" : "";
+          return '<button type="button" class="swatch-btn' + sel + '" data-creator-color="' + c.hex + '" style="background:' + c.hex + '" title="' + c.name + '"></button>';
+        }).join("");
+        const placeholder = parentId ? "Subfolder name..." : "New folder name...";
+        return (
+          '<div class="inline-creator" data-inline-creator="1">' +
+            '<div class="inline-creator-row">' +
+              '<input class="inline-creator-input" id="inline-folder-input" type="text" placeholder="' + placeholder + '" value="' + escapeHtml(inlineCreate.name) + '" autocomplete="off" spellcheck="false" />' +
+            '</div>' +
+            '<div class="inline-creator-swatches">' +
+              '<div class="swatch-row">' + swatches + '</div>' +
+              '<div class="creator-actions">' +
+                '<button type="button" class="mini-btn" data-creator-cancel="1">Cancel</button>' +
+                '<button type="button" class="mini-btn primary" data-creator-submit="1">Create</button>' +
+              '</div>' +
+            '</div>' +
+          '</div>'
+        );
+      }
+
+      function renderTabRowHtml(tab) {
+        const isActive = tab.id === state.active_tab_id;
+        const isPip = Boolean(state.pip && state.pip.tab_id === tab.id);
+        const rt = state.runtime && state.runtime[tab.id];
+        const isUnloaded = !isPip && rt && rt.loaded === false && !rt.is_loading;
+        const title = getTabDisplayTitle(tab);
+        const tooltip = tab.url ? title + "\n" + tab.url : title;
+        const classes = ["tab-row"];
+        if (isActive) classes.push("active");
+        if (isUnloaded) classes.push("unloaded");
+
+        return (
+          '<div class="' + classes.join(" ") + '" draggable="true" data-tab-id="' + escapeHtml(tab.id) + '" data-folder-id="' + escapeHtml(tab.folder_id || "") + '" title="' + escapeHtml(tooltip) + '">' +
+            renderFaviconHtml(tab) +
+            '<span class="tab-title">' + escapeHtml(title) + '</span>' +
+            (isPip ? '<span class="pip-tab-badge" title="Playing in Window-in-Window — click to dock back">PIP</span>' : '') +
+            (isUnloaded ? '<span class="unloaded-dot" title="Sleeping tab — click to wake"></span>' : '') +
+            '<button type="button" class="tab-close-btn" data-close-tab="' + escapeHtml(tab.id) + '" title="Close tab" aria-label="Close tab">' + svgClose() + '</button>' +
+          '</div>'
+        );
+      }
+
+      function renderFolderTreeHtml(folder, index, q, visited) {
+        if (visited.has(folder.id)) return "";
+        visited.add(folder.id);
+
+        if (q && !folderHasMatch(folder.id, q, index, new Set())) {
+          return "";
+        }
+
+        const isCreatingInside = inlineCreate && inlineCreate.parentId === folder.id;
+        const isExpanded = !folder.collapsed || Boolean(q) || isCreatingInside;
+        const isRenaming = renamingFolder && renamingFolder.id === folder.id;
+        const totalCount = countTabsInFolderTree(folder.id, index, new Set());
+        const childFolders = index.childrenByParent.get(folder.id) || [];
+        const folderTabs = index.tabsByFolder.get(folder.id) || [];
+        const folderMatchesDirectly = q ? matchesQuery(folder.name, q) : true;
+        const visibleTabs = q && !folderMatchesDirectly
+          ? folderTabs.filter((t) => tabMatchesQuery(t, q))
+          : folderTabs;
+
+        const namePart = isRenaming
+          ? '<input class="folder-rename-input" id="folder-rename-input" type="text" value="' + escapeHtml(renamingFolder.value) + '" autocomplete="off" spellcheck="false" />'
+          : '<span class="folder-name" data-folder-name="' + escapeHtml(folder.id) + '">' + escapeHtml(folder.name || "Untitled") + '</span>';
+
+        let childrenHtml = "";
+        if (isExpanded) {
+          const childFoldersHtml = childFolders
+            .map((cf) => renderFolderTreeHtml(cf, index, q, visited))
+            .join("");
+          const creatorHtml = renderInlineCreatorHtml(folder.id);
+          const tabsHtml = visibleTabs.map(renderTabRowHtml).join("");
+          const isEmpty = !childFoldersHtml && !creatorHtml && !tabsHtml;
+          const emptyHint = isEmpty
+            ? '<div class="folder-empty-hint" data-empty-folder="' + escapeHtml(folder.id) + '">+ Drop tabs or click to add</div>'
+            : "";
+
+          childrenHtml =
+            '<div class="folder-children" data-folder-drop="' + escapeHtml(folder.id) + '">' +
+              creatorHtml +
+              childFoldersHtml +
+              tabsHtml +
+              emptyHint +
+            '</div>';
+        }
+
+        return (
+          '<div class="folder-node" data-folder-node="' + escapeHtml(folder.id) + '">' +
+            '<div class="folder-row" draggable="' + (isRenaming ? "false" : "true") + '" data-folder-row="' + escapeHtml(folder.id) + '" title="' + escapeHtml(folder.name || "Untitled") + '">' +
+              '<span class="folder-chevron' + (isExpanded ? " expanded" : "") + '">' + svgChevron() + '</span>' +
+              '<span class="folder-icon">' + svgFolder(folder.color, isExpanded) + '</span>' +
+              namePart +
+              '<span class="folder-count">' + totalCount + '</span>' +
+              '<div class="folder-actions">' +
+                '<button type="button" class="row-action-btn" data-folder-add-tab="' + escapeHtml(folder.id) + '" title="New tab in folder" aria-label="New tab in folder">' + svgPlus() + '</button>' +
+                '<button type="button" class="row-action-btn" data-folder-menu="' + escapeHtml(folder.id) + '" title="Folder options" aria-label="Folder options">' + svgDots() + '</button>' +
+              '</div>' +
+            '</div>' +
+            childrenHtml +
+          '</div>'
+        );
+      }
+
+      // Main Render
+      function render() {
+        // Capture active input cursor if inline editing is open
+        let activeInputId = null;
+        let selStart = null;
+        let selEnd = null;
+        if (document.activeElement && (document.activeElement.id === "inline-folder-input" || document.activeElement.id === "folder-rename-input")) {
+          activeInputId = document.activeElement.id;
+          selStart = document.activeElement.selectionStart;
+          selEnd = document.activeElement.selectionEnd;
+        }
+
+        const prevScrollTop = scrollArea.scrollTop;
+        const q = filterQuery.trim().toLowerCase();
+        const index = buildFolderIndex();
+
+        // Update header/footer controls
+        btnReopen.disabled = !state.can_reopen_closed;
+        filterClear.classList.toggle("visible", filterQuery.length > 0);
+
+        const tabCount = state.tabs.length;
+        const folderCount = state.folders.length;
+        footerCounts.textContent =
+          tabCount + "T · " + folderCount + "F";
+
+        const loadedBgCount = state.tabs.reduce((acc, t) => {
+          if (t.id === state.active_tab_id) return acc;
+          const rt = state.runtime && state.runtime[t.id];
+          return acc + (rt && rt.loaded ? 1 : 0);
+        }, 0);
+        btnSleepBg.classList.toggle("visible", loadedBgCount > 0);
+        if (loadedBgCount > 0) {
+          btnSleepBg.textContent = "\u26A1 " + loadedBgCount + " BG";
+          btnSleepBg.title = "Hibernate " + loadedBgCount + " loaded background tab(s) to free RAM";
+        }
+
+        const saveStatus = (state.save_status || "saved").toLowerCase();
+        statusDot.className = "status-dot" + (saveStatus === "saving" ? " saving" : saveStatus === "error" ? " error" : "");
+        statusText.textContent =
+          saveStatus === "saving" ? "Saving..." :
+          saveStatus === "error" ? "Save error" :
+          "Saved";
+
+        const parts = [];
+
+        // 1. Pinned Tabs Grid
+        const visiblePinned = q
+          ? index.pinnedTabs.filter((t) => tabMatchesQuery(t, q))
+          : index.pinnedTabs;
+        if (visiblePinned.length > 0) {
+          const pinnedCards = visiblePinned.map((tab) => {
+            const isActive = tab.id === state.active_tab_id;
+            const title = getTabDisplayTitle(tab);
+            const rt = state.runtime && state.runtime[tab.id];
+            const isUnloaded = rt && rt.loaded === false && !rt.is_loading;
+            return (
+              '<div class="pinned-card' + (isActive ? " active" : "") + (isUnloaded ? " unloaded" : "") + '" data-tab-id="' + escapeHtml(tab.id) + '" title="' + escapeHtml(title + (tab.url ? "\n" + tab.url : "")) + '">' +
+                renderFaviconHtml(tab) +
+                '<span class="tab-title">' + escapeHtml(title) + '</span>' +
+              '</div>'
+            );
+          }).join("");
+
+          parts.push(
+            '<section class="section">' +
+              '<div class="section-header">' +
+                '<div class="section-title-group">' +
+                  '<span class="section-label">Pinned</span>' +
+                  '<span class="section-count">' + visiblePinned.length + '</span>' +
+                '</div>' +
+              '</div>' +
+              '<div class="pinned-grid">' + pinnedCards + '</div>' +
+            '</section>'
+          );
+        }
+
+        // 2. Folders Section
+        const rootFolders = index.childrenByParent.get(null) || [];
+        const visited = new Set();
+        const folderTreeHtml = rootFolders
+          .map((f) => renderFolderTreeHtml(f, index, q, visited))
+          .join("");
+        const topCreatorHtml = renderInlineCreatorHtml(null);
+
+        if (!q || folderTreeHtml || topCreatorHtml) {
+          parts.push(
+            '<section class="section" data-folders-section="1">' +
+              '<div class="section-header" data-folders-root-drop="1" title="Drop a folder here to move it to top level">' +
+                '<div class="section-title-group">' +
+                  '<span class="section-label">Folders</span>' +
+                  '<span class="section-count">' + state.folders.length + '</span>' +
+                '</div>' +
+                '<button type="button" class="section-add-btn" data-action="new-root-folder" title="New Folder" aria-label="New Folder">' + svgPlus() + '</button>' +
+              '</div>' +
+              topCreatorHtml +
+              (folderTreeHtml
+                ? '<div class="folder-tree">' + folderTreeHtml + '</div>'
+                : (!topCreatorHtml
+                    ? '<div class="folder-empty-hint" data-action="new-root-folder">No folders yet — click + to organize tabs</div>'
+                    : '')) +
+            '</section>'
+          );
+        }
+
+        // 3. Unfiled / Open Tabs Section
+        const unfiledTabs = index.tabsByFolder.get(null) || [];
+        const visibleUnfiled = q
+          ? unfiledTabs.filter((t) => tabMatchesQuery(t, q))
+          : unfiledTabs;
+
+        if (!q || visibleUnfiled.length > 0) {
+          const unfiledHtml = visibleUnfiled.length > 0
+            ? visibleUnfiled.map(renderTabRowHtml).join("")
+            : '<div class="unfiled-empty" data-unfiled-drop="1">Drop tabs here to unfile</div>';
+
+          parts.push(
+            '<section class="section" data-unfiled-section="1">' +
+              '<div class="section-header" data-unfiled-drop="1">' +
+                '<div class="section-title-group">' +
+                  '<span class="section-label">Tabs</span>' +
+                  '<span class="section-count">' + visibleUnfiled.length + '</span>' +
+                '</div>' +
+                '<button type="button" class="section-add-btn" data-action="new-unfiled-tab" title="New Tab" aria-label="New Tab">' + svgPlus() + '</button>' +
+              '</div>' +
+              '<div class="tab-list" data-unfiled-drop="1">' + unfiledHtml + '</div>' +
+            '</section>'
+          );
+        }
+
+        if (q && parts.length === 0) {
+          parts.push('<div class="empty-filter-state">No tabs or folders matching “' + escapeHtml(filterQuery.trim()) + '”</div>');
+        }
+
+        const nextHtml = parts.join("");
+        if (nextHtml === lastRenderedHtml) {
+          return;
+        }
+        lastRenderedHtml = nextHtml;
+
+        scrollArea.innerHTML = nextHtml;
+        scrollArea.scrollTop = prevScrollTop;
+
+        // Wire image error fallback safely (no inline JS handlers needed)
+        scrollArea.querySelectorAll("img.favicon-img[data-fallback]").forEach((img) => {
+          img.addEventListener("error", () => {
+            img.style.display = "none";
+            const fb = img.nextElementSibling;
+            if (fb) fb.style.display = "inline-flex";
+          });
+        });
+
+        // Restore focus to inline inputs if active
+        if (activeInputId) {
+          const el = document.getElementById(activeInputId);
+          if (el) {
+            el.focus();
+            if (selStart !== null && selEnd !== null) {
+              try { el.setSelectionRange(selStart, selEnd); } catch (_) {}
+            }
+          }
+        }
+      }
+
+      // Inline Folder Creation Helpers
+      function openInlineFolderCreator(parentId) {
+        closeContextMenu();
+        renamingFolder = null;
+        inlineCreate = {
+          parentId: parentId || null,
+          name: "",
+          color: FOLDER_COLORS[Math.floor(state.folders.length % FOLDER_COLORS.length)].hex
+        };
+        render();
+        const input = document.getElementById("inline-folder-input");
+        if (input) {
+          input.focus();
+          input.scrollIntoView({ block: "nearest" });
+        }
+      }
+
+      function submitInlineFolderCreator() {
+        if (!inlineCreate) return;
+        const name = inlineCreate.name.trim();
+        if (!name) {
+          const input = document.getElementById("inline-folder-input");
+          if (input) input.focus();
+          return;
+        }
+        sendCmd({
+          type: "create_folder",
+          name: name,
+          color: inlineCreate.color,
+          parent_id: inlineCreate.parentId
+        });
+        inlineCreate = null;
+        render();
+      }
+
+      function cancelInlineFolderCreator() {
+        if (!inlineCreate) return;
+        inlineCreate = null;
+        render();
+      }
+
+      // Inline Folder Renaming Helpers
+      function startRenameFolder(folderId) {
+        const folder = state.folders.find((f) => f.id === folderId);
+        if (!folder) return;
+        closeContextMenu();
+        inlineCreate = null;
+        renamingFolder = { id: folder.id, value: folder.name || "" };
+        render();
+        const input = document.getElementById("folder-rename-input");
+        if (input) {
+          input.focus();
+          input.select();
+        }
+      }
+
+      function commitRenameFolder() {
+        if (!renamingFolder) return;
+        const id = renamingFolder.id;
+        const newName = renamingFolder.value.trim();
+        const existing = state.folders.find((f) => f.id === id);
+        renamingFolder = null;
+        if (newName && (!existing || newName !== existing.name)) {
+          sendCmd({ type: "rename_folder", folder_id: id, name: newName });
+        }
+        render();
+      }
+
+      function cancelRenameFolder() {
+        if (!renamingFolder) return;
+        renamingFolder = null;
+        render();
+      }
+
+      // Context Menu Logic
+      function closeContextMenu() {
+        ctxMenu.classList.remove("open");
+        ctxMenu.innerHTML = "";
+      }
+
+      function positionContextMenu(x, y) {
+        ctxMenu.classList.add("open");
+        ctxMenu.style.left = "0px";
+        ctxMenu.style.top = "0px";
+        const rect = ctxMenu.getBoundingClientRect();
+        const pad = 6;
+        const maxLeft = Math.max(pad, window.innerWidth - rect.width - pad);
+        const maxTop = Math.max(pad, window.innerHeight - rect.height - pad);
+        const left = Math.min(Math.max(pad, x), maxLeft);
+        const top = Math.min(Math.max(pad, y), maxTop);
+        ctxMenu.style.left = left + "px";
+        ctxMenu.style.top = top + "px";
+      }
+
+      function flattenFoldersForMenu(index) {
+        const out = [];
+        const visited = new Set();
+        function walk(parentId, depth) {
+          const list = index.childrenByParent.get(parentId) || [];
+          for (const f of list) {
+            if (visited.has(f.id)) continue;
+            visited.add(f.id);
+            out.push({ folder: f, depth: depth });
+            walk(f.id, depth + 1);
+          }
+        }
+        walk(null, 0);
+        return out;
+      }
+
+      function openFolderContextMenu(folderId, x, y) {
+        const folder = state.folders.find((f) => f.id === folderId);
+        if (!folder) return;
+
+        const swatchesHtml = FOLDER_COLORS.map((c) => {
+          const selected = safeColor(folder.color).toLowerCase() === c.hex.toLowerCase() ? " selected" : "";
+          return '<button type="button" class="swatch-btn' + selected + '" data-ctx="folder-color" data-id="' + escapeHtml(folder.id) + '" data-color="' + c.hex + '" style="background:' + c.hex + '" title="' + c.name + '"></button>';
+        }).join("");
+
+        const moveTopBtn = folder.parent_id
+          ? '<button type="button" class="ctx-item" data-ctx="folder-top" data-id="' + escapeHtml(folder.id) + '">' +
+              '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 12.5V4M4.8 7 8 3.8 11.2 7"/></svg>' +
+              '<span>Move to Top Level</span>' +
+            '</button>'
+          : "";
+
+        ctxMenu.innerHTML =
+          '<button type="button" class="ctx-item" data-ctx="folder-new-tab" data-id="' + escapeHtml(folder.id) + '">' +
+            '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 3.5v9M3.5 8h9"/></svg>' +
+            '<span>New Tab in Folder</span>' +
+          '</button>' +
+          '<button type="button" class="ctx-item" data-ctx="folder-new-sub" data-id="' + escapeHtml(folder.id) + '">' +
+            '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.2l1 1.2h5.8A1.5 1.5 0 0 1 14 5.7v5.8a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z"/><path d="M8 7v3.4M6.3 8.7h3.4"/></svg>' +
+            '<span>New Subfolder</span>' +
+          '</button>' +
+          '<button type="button" class="ctx-item" data-ctx="folder-rename" data-id="' + escapeHtml(folder.id) + '">' +
+            '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M11.4 2.6a1.4 1.4 0 0 1 2 2L6 12l-3 .7.7-3 7.7-7.1Z"/></svg>' +
+            '<span>Rename Folder</span>' +
+          '</button>' +
+          moveTopBtn +
+          '<div class="ctx-divider"></div>' +
+          '<div class="ctx-section-label">Folder Color</div>' +
+          '<div class="ctx-swatches">' + swatchesHtml + '</div>' +
+          '<div class="ctx-divider"></div>' +
+          '<button type="button" class="ctx-item" data-ctx="folder-delete-keep" data-id="' + escapeHtml(folder.id) + '">' +
+            '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5h10M6.2 4.5V3.3a.8.8 0 0 1 .8-.8h2a.8.8 0 0 1 .8.8v1.2M4.3 4.5l.6 8a1 1 0 0 0 1 .9h4.2a1 1 0 0 0 1-.9l.6-8"/></svg>' +
+            '<span>Delete Folder (Keep Tabs)</span>' +
+          '</button>' +
+          '<button type="button" class="ctx-item danger" data-ctx="folder-delete-all" data-id="' + escapeHtml(folder.id) + '">' +
+            '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5h10M6.2 4.5V3.3a.8.8 0 0 1 .8-.8h2a.8.8 0 0 1 .8.8v1.2M4.3 4.5l.6 8a1 1 0 0 0 1 .9h4.2a1 1 0 0 0 1-.9l.6-8"/></svg>' +
+            '<span>Delete Folder &amp; Tabs</span>' +
+          '</button>';
+
+        positionContextMenu(x, y);
+      }
+
+      function openTabContextMenu(tabId, x, y) {
+        const tab = state.tabs.find((t) => t.id === tabId);
+        if (!tab) return;
+
+        const index = buildFolderIndex();
+        const flatFolders = flattenFoldersForMenu(index);
+
+        const moveItemsHtml =
+          '<button type="button" class="ctx-item" data-ctx="tab-move" data-id="' + escapeHtml(tab.id) + '" data-folder="">' +
+            '<span class="ctx-folder-dot" style="background:#64748b"></span>' +
+            '<span class="ctx-folder-label">Unfiled (No Folder)</span>' +
+            (!tab.folder_id ? '<span class="ctx-check">✓</span>' : '') +
+          '</button>' +
+          flatFolders.map(({ folder, depth }) => {
+            const indent = Math.min(depth, 4) * 10;
+            const current = tab.folder_id === folder.id;
+            return (
+              '<button type="button" class="ctx-item" data-ctx="tab-move" data-id="' + escapeHtml(tab.id) + '" data-folder="' + escapeHtml(folder.id) + '" style="padding-left:' + (8 + indent) + 'px">' +
+                '<span class="ctx-folder-dot" style="background:' + safeColor(folder.color) + '"></span>' +
+                '<span class="ctx-folder-label">' + escapeHtml(folder.name || "Untitled") + '</span>' +
+                (current ? '<span class="ctx-check">✓</span>' : '') +
+              '</button>'
+            );
+          }).join("");
+
+        const rt = state.runtime && state.runtime[tab.id];
+        const isPip = Boolean(state.pip && state.pip.tab_id === tab.id);
+        const canSleep = Boolean(!isPip && rt && rt.loaded && tab.id !== state.active_tab_id);
+        const pipItemHtml =
+          '<button type="button" class="ctx-item" data-ctx="' + (isPip ? "tab-pip-dock" : "tab-pip-open") + '" data-id="' + escapeHtml(tab.id) + '">' +
+            '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="10" rx="1.4"/><rect x="7.5" y="7.5" width="5" height="3.8" rx="0.8"/></svg>' +
+            '<span>' + (isPip ? "Dock from Window-in-Window" : "Pop Out Window-in-Window") + '</span>' +
+          '</button>';
+        const sleepItemHtml = canSleep
+          ? '<button type="button" class="ctx-item" data-ctx="tab-sleep" data-id="' + escapeHtml(tab.id) + '">' +
+              '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 9.8A5 5 0 0 1 6.2 3.5a5 5 0 1 0 6.3 6.3Z"/></svg>' +
+              '<span>Sleep Tab (Free RAM)</span>' +
+            '</button>'
+          : "";
+
+        ctxMenu.innerHTML =
+          pipItemHtml +
+          '<button type="button" class="ctx-item" data-ctx="tab-pin" data-id="' + escapeHtml(tab.id) + '">' +
+            '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 2.8h5l-.6 3.7 1.8 1.8v1.2H4.3V8.3l1.8-1.8-.6-3.7ZM8 9.5v4"/></svg>' +
+            '<span>' + (tab.pinned ? "Unpin Tab" : "Pin Tab") + '</span>' +
+          '</button>' +
+          '<button type="button" class="ctx-item" data-ctx="tab-dup" data-id="' + escapeHtml(tab.id) + '">' +
+            '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="8" height="8" rx="1.5"/><path d="M11 5V3.8A1.3 1.3 0 0 0 9.7 2.5H3.8A1.3 1.3 0 0 0 2.5 3.8v5.9A1.3 1.3 0 0 0 3.8 11H5"/></svg>' +
+            '<span>Duplicate Tab</span>' +
+          '</button>' +
+          sleepItemHtml +
+          '<div class="ctx-divider"></div>' +
+          '<div class="ctx-section-label">Move to Folder</div>' +
+          '<div class="ctx-folder-list">' + moveItemsHtml + '</div>' +
+          '<div class="ctx-divider"></div>' +
+          '<button type="button" class="ctx-item danger" data-ctx="tab-close" data-id="' + escapeHtml(tab.id) + '">' +
+            '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 4l8 8M12 4 4 12"/></svg>' +
+            '<span>Close Tab</span>' +
+          '</button>';
+
+        positionContextMenu(x, y);
+      }
+
+      // Drag & Drop Helpers
+      function clearDropHighlight() {
+        if (activeDropEl && activeDropClass) {
+          activeDropEl.classList.remove(activeDropClass);
+        }
+        activeDropEl = null;
+        activeDropClass = null;
+      }
+
+      function setDropHighlight(el, cls) {
+        if (activeDropEl === el && activeDropClass === cls) return;
+        clearDropHighlight();
+        if (el && cls) {
+          el.classList.add(cls);
+          activeDropEl = el;
+          activeDropClass = cls;
+        }
+      }
+
+      function computeTabTargetIndex(dragTabId, targetTabId, placeAfter) {
+        const index = buildFolderIndex();
+        const targetTab = state.tabs.find((t) => t.id === targetTabId);
+        if (!targetTab) return { folderId: null, targetIndex: null };
+        const targetFolderId = targetTab.folder_id && index.byId.has(targetTab.folder_id) ? targetTab.folder_id : null;
+        const siblings = index.tabsByFolder.get(targetFolderId) || [];
+        const targetPos = siblings.findIndex((t) => t.id === targetTabId);
+        if (targetPos < 0) return { folderId: targetFolderId, targetIndex: null };
+
+        let rawIdx = placeAfter ? targetPos + 1 : targetPos;
+        const oldPos = siblings.findIndex((t) => t.id === dragTabId);
+        if (oldPos !== -1 && oldPos < rawIdx) {
+          rawIdx -= 1;
+        }
+        return { folderId: targetFolderId, targetIndex: Math.max(0, rawIdx) };
+      }
+
+      function computeFolderReorderIndex(dragFolderId, targetFolderId, placeAfter) {
+        const index = buildFolderIndex();
+        const targetFolder = index.byId.get(targetFolderId);
+        if (!targetFolder) return { parentId: null, targetIndex: null };
+        const parentId = targetFolder.parent_id && index.byId.has(targetFolder.parent_id) ? targetFolder.parent_id : null;
+        const siblings = index.childrenByParent.get(parentId) || [];
+        const targetPos = siblings.findIndex((f) => f.id === targetFolderId);
+        if (targetPos < 0) return { parentId: parentId, targetIndex: null };
+
+        let rawIdx = placeAfter ? targetPos + 1 : targetPos;
+        const oldPos = siblings.findIndex((f) => f.id === dragFolderId);
+        if (oldPos !== -1 && oldPos < rawIdx) {
+          rawIdx -= 1;
+        }
+        return { parentId: parentId, targetIndex: Math.max(0, rawIdx) };
+      }
+
+      // Event Listeners: Header
+      btnNewFolder.addEventListener("click", () => openInlineFolderCreator(null));
+      btnNewTab.addEventListener("click", () => {
+        sendCmd({ type: "create_tab", url: null, folder_id: null, activate: true });
+      });
+      btnReopen.addEventListener("click", () => {
+        if (!btnReopen.disabled) sendCmd({ type: "reopen_closed_tab" });
+      });
+      btnCollapse.addEventListener("click", () => {
+        sendCmd({ type: "toggle_sidebar" });
+      });
+
+      filterInput.addEventListener("input", () => {
+        filterQuery = filterInput.value;
+        render();
+      });
+
+      filterInput.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && filterQuery) {
+          filterQuery = "";
+          filterInput.value = "";
+          render();
+          e.stopPropagation();
+        }
+      });
+
+      filterClear.addEventListener("click", () => {
+        filterQuery = "";
+        filterInput.value = "";
+        filterInput.focus();
+        render();
+      });
+
+      // Event Delegation: Scroll Area Clicks
+      scrollArea.addEventListener("click", (e) => {
+        // Inline creator actions
+        const colorBtn = e.target.closest("[data-creator-color]");
+        if (colorBtn && inlineCreate) {
+          inlineCreate.color = colorBtn.getAttribute("data-creator-color");
+          render();
+          const inp = document.getElementById("inline-folder-input");
+          if (inp) inp.focus();
+          return;
+        }
+        if (e.target.closest("[data-creator-cancel]")) {
+          cancelInlineFolderCreator();
+          return;
+        }
+        if (e.target.closest("[data-creator-submit]")) {
+          submitInlineFolderCreator();
+          return;
+        }
+
+        // Section quick actions
+        const actionEl = e.target.closest("[data-action]");
+        if (actionEl) {
+          const action = actionEl.getAttribute("data-action");
+          if (action === "new-root-folder") {
+            openInlineFolderCreator(null);
+            return;
+          }
+          if (action === "new-unfiled-tab") {
+            sendCmd({ type: "create_tab", url: null, folder_id: null, activate: true });
+            return;
+          }
+        }
+
+        // Empty folder hint click -> new tab in folder
+        const emptyFolderEl = e.target.closest("[data-empty-folder]");
+        if (emptyFolderEl) {
+          const fid = emptyFolderEl.getAttribute("data-empty-folder");
+          sendCmd({ type: "create_tab", url: null, folder_id: fid, activate: true });
+          return;
+        }
+
+        // Close tab button
+        const closeBtn = e.target.closest("[data-close-tab]");
+        if (closeBtn) {
+          e.stopPropagation();
+          sendCmd({ type: "close_tab", tab_id: closeBtn.getAttribute("data-close-tab") });
+          return;
+        }
+
+        // Folder hover + button
+        const addTabBtn = e.target.closest("[data-folder-add-tab]");
+        if (addTabBtn) {
+          e.stopPropagation();
+          const fid = addTabBtn.getAttribute("data-folder-add-tab");
+          sendCmd({ type: "create_tab", url: null, folder_id: fid, activate: true });
+          return;
+        }
+
+        // Folder hover ... menu button
+        const menuBtn = e.target.closest("[data-folder-menu]");
+        if (menuBtn) {
+          e.stopPropagation();
+          const fid = menuBtn.getAttribute("data-folder-menu");
+          const rect = menuBtn.getBoundingClientRect();
+          openFolderContextMenu(fid, rect.right - 216, rect.bottom + 4);
+          return;
+        }
+
+        // Ignore clicks inside rename/create inputs
+        if (e.target.closest("input")) return;
+
+        // Tab activation (normal or pinned)
+        const tabEl = e.target.closest("[data-tab-id]");
+        if (tabEl) {
+          sendCmd({ type: "activate_tab", tab_id: tabEl.getAttribute("data-tab-id") });
+          return;
+        }
+
+        // Folder toggle collapsed
+        const folderRow = e.target.closest("[data-folder-row]");
+        if (folderRow) {
+          const fid = folderRow.getAttribute("data-folder-row");
+          sendCmd({ type: "toggle_folder_collapsed", folder_id: fid });
+        }
+      });
+
+      // Middle-click to close tab
+      scrollArea.addEventListener("auxclick", (e) => {
+        if (e.button !== 1) return;
+        const tabEl = e.target.closest("[data-tab-id]");
+        if (tabEl) {
+          e.preventDefault();
+          sendCmd({ type: "close_tab", tab_id: tabEl.getAttribute("data-tab-id") });
+        }
+      });
+
+      // Double-click folder name to rename inline
+      scrollArea.addEventListener("dblclick", (e) => {
+        const nameEl = e.target.closest("[data-folder-name]");
+        if (nameEl) {
+          e.stopPropagation();
+          startRenameFolder(nameEl.getAttribute("data-folder-name"));
+        }
+      });
+
+      // Inline input handlers (creator & renamer)
+      scrollArea.addEventListener("input", (e) => {
+        if (e.target.id === "inline-folder-input" && inlineCreate) {
+          inlineCreate.name = e.target.value;
+        } else if (e.target.id === "folder-rename-input" && renamingFolder) {
+          renamingFolder.value = e.target.value;
+        }
+      });
+
+      scrollArea.addEventListener("keydown", (e) => {
+        if (e.target.id === "inline-folder-input") {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            submitInlineFolderCreator();
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            cancelInlineFolderCreator();
+          }
+        } else if (e.target.id === "folder-rename-input") {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            commitRenameFolder();
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            cancelRenameFolder();
+          }
+        }
+      });
+
+      scrollArea.addEventListener("focusout", (e) => {
+        if (e.target.id === "folder-rename-input" && renamingFolder) {
+          commitRenameFolder();
+        }
+      });
+
+      // Context Menu Trigger (Right-click)
+      scrollArea.addEventListener("contextmenu", (e) => {
+        const tabEl = e.target.closest("[data-tab-id]");
+        if (tabEl) {
+          e.preventDefault();
+          openTabContextMenu(tabEl.getAttribute("data-tab-id"), e.clientX, e.clientY);
+          return;
+        }
+        const folderRow = e.target.closest("[data-folder-row]");
+        if (folderRow) {
+          e.preventDefault();
+          openFolderContextMenu(folderRow.getAttribute("data-folder-row"), e.clientX, e.clientY);
+          return;
+        }
+      });
+
+      // Context Menu Clicks
+      ctxMenu.addEventListener("click", (e) => {
+        const item = e.target.closest("[data-ctx]");
+        if (!item) return;
+        const action = item.getAttribute("data-ctx");
+        const id = item.getAttribute("data-id");
+
+        switch (action) {
+          case "folder-new-tab":
+            sendCmd({ type: "create_tab", url: null, folder_id: id, activate: true });
+            closeContextMenu();
+            break;
+          case "folder-new-sub":
+            openInlineFolderCreator(id);
+            break;
+          case "folder-rename":
+            startRenameFolder(id);
+            break;
+          case "folder-top":
+            sendCmd({ type: "move_folder", folder_id: id, parent_id: null, target_index: null });
+            closeContextMenu();
+            break;
+          case "folder-color":
+            sendCmd({ type: "set_folder_color", folder_id: id, color: item.getAttribute("data-color") });
+            closeContextMenu();
+            break;
+          case "folder-delete-keep":
+            sendCmd({ type: "delete_folder", folder_id: id, close_tabs: false });
+            closeContextMenu();
+            break;
+          case "folder-delete-all":
+            sendCmd({ type: "delete_folder", folder_id: id, close_tabs: true });
+            closeContextMenu();
+            break;
+          case "tab-pin": {
+            const tab = state.tabs.find((t) => t.id === id);
+            if (tab) sendCmd({ type: "pin_tab", tab_id: id, pinned: !tab.pinned });
+            closeContextMenu();
+            break;
+          }
+          case "tab-dup":
+            sendCmd({ type: "duplicate_tab", tab_id: id });
+            closeContextMenu();
+            break;
+          case "tab-sleep":
+            sendCmd({ type: "suspend_tab", tab_id: id });
+            closeContextMenu();
+            break;
+          case "tab-pip-open":
+            sendCmd({ type: "enter_pip", tab_id: id });
+            closeContextMenu();
+            break;
+          case "tab-pip-dock":
+            sendCmd({ type: "exit_pip", activate: true });
+            closeContextMenu();
+            break;
+          case "tab-move": {
+            const folderAttr = item.getAttribute("data-folder");
+            sendCmd({
+              type: "move_tab",
+              tab_id: id,
+              folder_id: folderAttr ? folderAttr : null,
+              target_index: null
+            });
+            closeContextMenu();
+            break;
+          }
+          case "tab-close":
+            sendCmd({ type: "close_tab", tab_id: id });
+            closeContextMenu();
+            break;
+        }
+      });
+
+      // Dismiss context menu cleanly
+      document.addEventListener("mousedown", (e) => {
+        if (ctxMenu.classList.contains("open") && !ctxMenu.contains(e.target)) {
+          closeContextMenu();
+        }
+      });
+
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          if (ctxMenu.classList.contains("open")) {
+            closeContextMenu();
+          } else if (inlineCreate) {
+            cancelInlineFolderCreator();
+          } else if (renamingFolder) {
+            cancelRenameFolder();
+          }
+        }
+      });
+
+      window.addEventListener("blur", closeContextMenu);
+      scrollArea.addEventListener("scroll", closeContextMenu);
+
+      // HTML5 Drag & Drop
+      scrollArea.addEventListener("dragstart", (e) => {
+        closeContextMenu();
+        const tabRow = e.target.closest(".tab-row[data-tab-id]");
+        if (tabRow) {
+          const id = tabRow.getAttribute("data-tab-id");
+          dragState = { kind: "tab", id: id };
+          tabRow.classList.add("dragging");
+          if (e.dataTransfer) {
+            e.dataTransfer.effectAllowed = "move";
+            e.dataTransfer.setData("text/plain", "tab:" + id);
+          }
+          return;
+        }
+        const folderRow = e.target.closest(".folder-row[data-folder-row]");
+        if (folderRow) {
+          const id = folderRow.getAttribute("data-folder-row");
+          dragState = { kind: "folder", id: id };
+          folderRow.classList.add("dragging");
+          if (e.dataTransfer) {
+            e.dataTransfer.effectAllowed = "move";
+            e.dataTransfer.setData("text/plain", "folder:" + id);
+          }
+        }
+      });
+
+      scrollArea.addEventListener("dragend", () => {
+        dragState = null;
+        clearDropHighlight();
+        scrollArea.querySelectorAll(".dragging").forEach((el) => el.classList.remove("dragging"));
+      });
+
+      scrollArea.addEventListener("dragover", (e) => {
+        if (!dragState) return;
+
+        if (dragState.kind === "tab") {
+          const tabRow = e.target.closest(".tab-row[data-tab-id]");
+          if (tabRow) {
+            const targetId = tabRow.getAttribute("data-tab-id");
+            if (targetId === dragState.id) {
+              clearDropHighlight();
+              return;
+            }
+            e.preventDefault();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+            const rect = tabRow.getBoundingClientRect();
+            const placeAfter = e.clientY > rect.top + rect.height / 2;
+            setDropHighlight(tabRow, placeAfter ? "drop-after" : "drop-before");
+            return;
+          }
+
+          const folderRow = e.target.closest(".folder-row[data-folder-row]");
+          if (folderRow) {
+            e.preventDefault();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+            setDropHighlight(folderRow, "drop-inside");
+            return;
+          }
+
+          const emptyFolder = e.target.closest("[data-empty-folder]");
+          if (emptyFolder) {
+            e.preventDefault();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+            setDropHighlight(emptyFolder, "drop-inside");
+            return;
+          }
+
+          const unfiledDrop = e.target.closest("[data-unfiled-drop]");
+          if (unfiledDrop) {
+            e.preventDefault();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+            setDropHighlight(unfiledDrop, "drop-inside");
+            return;
+          }
+        }
+
+        if (dragState.kind === "folder") {
+          const index = buildFolderIndex();
+
+          const folderRow = e.target.closest(".folder-row[data-folder-row]");
+          if (folderRow) {
+            const targetId = folderRow.getAttribute("data-folder-row");
+            if (targetId === dragState.id || isFolderDescendant(dragState.id, targetId, index.byId)) {
+              clearDropHighlight();
+              return;
+            }
+            e.preventDefault();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+            const rect = folderRow.getBoundingClientRect();
+            const ratio = (e.clientY - rect.top) / Math.max(rect.height, 1);
+            if (ratio < 0.24) {
+              setDropHighlight(folderRow, "drop-before");
+            } else if (ratio > 0.76) {
+              setDropHighlight(folderRow, "drop-after");
+            } else {
+              setDropHighlight(folderRow, "drop-inside");
+            }
+            return;
+          }
+
+          const rootDrop = e.target.closest("[data-folders-root-drop]");
+          if (rootDrop) {
+            e.preventDefault();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+            setDropHighlight(rootDrop, "drop-inside");
+            return;
+          }
+        }
+
+        clearDropHighlight();
+      });
+
+      scrollArea.addEventListener("drop", (e) => {
+        if (!dragState) return;
+        const currentDrag = dragState;
+        dragState = null;
+        clearDropHighlight();
+
+        if (currentDrag.kind === "tab") {
+          const tabRow = e.target.closest(".tab-row[data-tab-id]");
+          if (tabRow) {
+            const targetId = tabRow.getAttribute("data-tab-id");
+            if (targetId !== currentDrag.id) {
+              e.preventDefault();
+              const rect = tabRow.getBoundingClientRect();
+              const placeAfter = e.clientY > rect.top + rect.height / 2;
+              const { folderId, targetIndex } = computeTabTargetIndex(currentDrag.id, targetId, placeAfter);
+              sendCmd({
+                type: "move_tab",
+                tab_id: currentDrag.id,
+                folder_id: folderId,
+                target_index: targetIndex
+              });
+            }
+            return;
+          }
+
+          const folderRow = e.target.closest(".folder-row[data-folder-row]");
+          if (folderRow) {
+            e.preventDefault();
+            sendCmd({
+              type: "move_tab",
+              tab_id: currentDrag.id,
+              folder_id: folderRow.getAttribute("data-folder-row"),
+              target_index: null
+            });
+            return;
+          }
+
+          const emptyFolder = e.target.closest("[data-empty-folder]");
+          if (emptyFolder) {
+            e.preventDefault();
+            sendCmd({
+              type: "move_tab",
+              tab_id: currentDrag.id,
+              folder_id: emptyFolder.getAttribute("data-empty-folder"),
+              target_index: null
+            });
+            return;
+          }
+
+          const unfiledDrop = e.target.closest("[data-unfiled-drop]");
+          if (unfiledDrop) {
+            e.preventDefault();
+            sendCmd({
+              type: "move_tab",
+              tab_id: currentDrag.id,
+              folder_id: null,
+              target_index: null
+            });
+            return;
+          }
+        }
+
+        if (currentDrag.kind === "folder") {
+          const index = buildFolderIndex();
+          const folderRow = e.target.closest(".folder-row[data-folder-row]");
+          if (folderRow) {
+            const targetId = folderRow.getAttribute("data-folder-row");
+            if (targetId !== currentDrag.id && !isFolderDescendant(currentDrag.id, targetId, index.byId)) {
+              e.preventDefault();
+              const rect = folderRow.getBoundingClientRect();
+              const ratio = (e.clientY - rect.top) / Math.max(rect.height, 1);
+              if (ratio < 0.24 || ratio > 0.76) {
+                const { parentId, targetIndex } = computeFolderReorderIndex(currentDrag.id, targetId, ratio > 0.76);
+                sendCmd({
+                  type: "move_folder",
+                  folder_id: currentDrag.id,
+                  parent_id: parentId,
+                  target_index: targetIndex
+                });
+              } else {
+                sendCmd({
+                  type: "move_folder",
+                  folder_id: currentDrag.id,
+                  parent_id: targetId,
+                  target_index: null
+                });
+              }
+            }
+            return;
+          }
+
+          const rootDrop = e.target.closest("[data-folders-root-drop]");
+          if (rootDrop) {
+            e.preventDefault();
+            sendCmd({
+              type: "move_folder",
+              folder_id: currentDrag.id,
+              parent_id: null,
+              target_index: null
+            });
+          }
+        }
+      });
+
+      // Rust -> UI State Sync Hook
+      window.__rowserSync = function (snapshot) {
+        try {
+          const data = typeof snapshot === "string" ? JSON.parse(snapshot) : snapshot;
+          if (!data || typeof data !== "object") return;
+          hasSynced = true;
+          state = {
+            folders: Array.isArray(data.folders) ? data.folders : [],
+            tabs: Array.isArray(data.tabs) ? data.tabs : [],
+            runtime: data.runtime && typeof data.runtime === "object" ? data.runtime : {},
+            active_tab_id: data.active_tab_id || null,
+            sidebar_collapsed: Boolean(data.sidebar_collapsed),
+            sidebar_width: typeof data.sidebar_width === "number" ? data.sidebar_width : 286,
+            can_reopen_closed: Boolean(data.can_reopen_closed),
+            save_status: data.save_status || "saved",
+            skin: data.skin || "neon-deck",
+            auto_pip: data.auto_pip !== false,
+            pip: data.pip || { tab_id: null }
+          };
+          applySkinDeck();
+          updateDeckLcd();
+          render();
+        } catch (err) {
+          console.error("[Rowser sidebar] sync error:", err);
+        }
+      };
+
+      // Expose optional inline folder trigger if Rust shortcut ever calls it
+      window.__rowserNewFolder = function () {
+        openInlineFolderCreator(null);
+      };
+
+      // Initial render + state request bootstrap
+      applySkinDeck();
+      updateDeckLcd();
+      tickDeckClock();
+      setInterval(tickDeckClock, 1000);
+      resizeSidebarEq();
+      ensureSidebarEqLoop();
+      render();
+
+      function bootstrapSync() {
+        let attempts = 0;
+        const maxAttempts = 40;
+        function tryRequest() {
+          if (hasSynced) return;
+          if (typeof window.__rowserSend === "function") {
+            flushPending();
+            sendCmd({ type: "request_state" });
+          }
+          attempts += 1;
+          if (!hasSynced && attempts < maxAttempts) {
+            setTimeout(tryRequest, attempts < 10 ? 80 : 250);
+          }
+        }
+        tryRequest();
+      }
+
+      if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", bootstrapSync);
+      } else {
+        bootstrapSync();
+      }
+    })();
+  </script>
+</body>
+</html>

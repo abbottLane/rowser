@@ -1,0 +1,301 @@
+//! Data model, state management, and persistence for Rowser's workspace.
+
+pub mod persistence;
+pub mod store;
+
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+
+#[allow(unused_imports)]
+pub use persistence::WorkspacePersistence;
+#[allow(unused_imports)]
+pub use store::{CloseTabResult, WorkspaceStore, normalize_url_input};
+
+/// Internal URL for a fresh Rowser new-tab page.
+pub const NEWTAB_URL: &str = "rowser://newtab";
+/// Internal URL for the Rowser Settings deck.
+pub const SETTINGS_URL: &str = "rowser://settings";
+/// Default width of the left tab/folder sidebar in logical pixels.
+pub const DEFAULT_SIDEBAR_WIDTH: i32 = 286;
+/// Minimum allowed width of the left sidebar in logical pixels.
+pub const MIN_SIDEBAR_WIDTH: i32 = 220;
+/// Maximum allowed width of the left sidebar in logical pixels.
+pub const MAX_SIDEBAR_WIDTH: i32 = 480;
+/// Current persisted workspace JSON schema version.
+pub const SCHEMA_VERSION: u32 = 1;
+/// Default accent color assigned to new folders.
+pub const DEFAULT_FOLDER_COLOR: &str = "#00f0ff";
+/// Default search engine URL template (with `{}` placeholder for percent-encoded query).
+pub const DEFAULT_SEARCH_ENGINE_TEMPLATE: &str = "https://duckduckgo.com/?q={}";
+/// Default Cyberpunk Winamp skin cartridge ID.
+pub const DEFAULT_SKIN: &str = "neon-deck";
+/// Supported built-in skin cartridge IDs.
+pub const SUPPORTED_SKINS: &[&str] = &["neon-deck", "winamp-2099", "arasaka-gold", "ghost-shell"];
+/// Default Window-in-Window docking corner.
+pub const DEFAULT_PIP_CORNER: &str = "bottom-right";
+/// Supported Window-in-Window corners.
+pub const SUPPORTED_PIP_CORNERS: &[&str] = &["bottom-right", "bottom-left", "top-left", "top-right"];
+/// Default Window-in-Window size preset.
+pub const DEFAULT_PIP_SIZE: &str = "md";
+/// Supported Window-in-Window size presets.
+pub const SUPPORTED_PIP_SIZES: &[&str] = &["sm", "md", "lg"];
+
+fn default_schema_version() -> u32 {
+    SCHEMA_VERSION
+}
+
+fn default_sidebar_width() -> i32 {
+    DEFAULT_SIDEBAR_WIDTH
+}
+
+fn default_folder_color() -> String {
+    DEFAULT_FOLDER_COLOR.to_string()
+}
+
+fn default_search_engine_template() -> String {
+    DEFAULT_SEARCH_ENGINE_TEMPLATE.to_string()
+}
+
+fn default_skin() -> String {
+    DEFAULT_SKIN.to_string()
+}
+
+fn default_auto_pip() -> bool {
+    true
+}
+
+fn default_pip_corner() -> String {
+    DEFAULT_PIP_CORNER.to_string()
+}
+
+fn default_pip_size() -> String {
+    DEFAULT_PIP_SIZE.to_string()
+}
+
+/// A persistent folder in the left sidebar capable of holding tabs and nested subfolders.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Folder {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_folder_color")]
+    pub color: String,
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    #[serde(default)]
+    pub collapsed: bool,
+    #[serde(default)]
+    pub order: usize,
+}
+
+/// A browser tab persisted as part of the workspace.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Tab {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    #[serde(default)]
+    pub favicon_url: Option<String>,
+    #[serde(default)]
+    pub folder_id: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub order: usize,
+}
+
+/// Persisted workspace state written to `workspace.json`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkspaceState {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    pub folders: Vec<Folder>,
+    pub tabs: Vec<Tab>,
+    #[serde(default)]
+    pub active_tab_id: Option<String>,
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
+    #[serde(default = "default_sidebar_width")]
+    pub sidebar_width: i32,
+    #[serde(default = "default_search_engine_template")]
+    pub search_engine_template: String,
+    #[serde(default = "default_skin")]
+    pub skin: String,
+    #[serde(default = "default_auto_pip")]
+    pub auto_pip: bool,
+    #[serde(default = "default_pip_corner")]
+    pub pip_corner: String,
+    #[serde(default = "default_pip_size")]
+    pub pip_size: String,
+}
+
+impl Default for WorkspaceState {
+    fn default() -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            folders: Vec::new(),
+            tabs: Vec::new(),
+            active_tab_id: None,
+            sidebar_collapsed: false,
+            sidebar_width: DEFAULT_SIDEBAR_WIDTH,
+            search_engine_template: DEFAULT_SEARCH_ENGINE_TEMPLATE.to_string(),
+            skin: DEFAULT_SKIN.to_string(),
+            auto_pip: true,
+            pip_corner: DEFAULT_PIP_CORNER.to_string(),
+            pip_size: DEFAULT_PIP_SIZE.to_string(),
+        }
+    }
+}
+
+/// Ephemeral Window-in-Window (PiP Mini Deck) state synced to the UI chrome.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PipState {
+    pub tab_id: Option<String>,
+    pub title: String,
+    pub host: String,
+    pub muted: bool,
+    pub video_focus: bool,
+    pub corner: String,
+    pub size: String,
+}
+
+/// Ephemeral per-tab browser runtime state (never persisted to disk).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TabRuntimeInfo {
+    pub loaded: bool,
+    pub is_loading: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+}
+
+/// Complete state payload synced to the UI shell via `window.__rowserSync`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkspaceSnapshot {
+    pub folders: Vec<Folder>,
+    pub tabs: Vec<Tab>,
+    pub runtime: HashMap<String, TabRuntimeInfo>,
+    pub active_tab_id: Option<String>,
+    pub sidebar_collapsed: bool,
+    pub sidebar_width: i32,
+    pub can_reopen_closed: bool,
+    pub save_status: String,
+    pub skin: String,
+    pub search_engine_template: String,
+    pub auto_pip: bool,
+    pub pip: PipState,
+}
+
+/// Commands dispatched from the chrome UI webview to the Rust browser controller.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum UiCommand {
+    RequestState,
+    CreateTab {
+        #[serde(default)]
+        url: Option<String>,
+        #[serde(default)]
+        folder_id: Option<String>,
+        #[serde(default)]
+        activate: Option<bool>,
+    },
+    ActivateTab {
+        tab_id: String,
+    },
+    CloseTab {
+        tab_id: String,
+    },
+    DuplicateTab {
+        tab_id: String,
+    },
+    ReopenClosedTab,
+    PinTab {
+        tab_id: String,
+        pinned: bool,
+    },
+    MoveTab {
+        tab_id: String,
+        #[serde(default)]
+        folder_id: Option<String>,
+        #[serde(default)]
+        target_index: Option<usize>,
+    },
+    Navigate {
+        #[serde(default)]
+        tab_id: Option<String>,
+        input: String,
+    },
+    GoBack,
+    GoForward,
+    Reload,
+    StopLoading,
+    CreateFolder {
+        name: String,
+        #[serde(default)]
+        color: Option<String>,
+        #[serde(default)]
+        parent_id: Option<String>,
+    },
+    RenameFolder {
+        folder_id: String,
+        name: String,
+    },
+    SetFolderColor {
+        folder_id: String,
+        color: String,
+    },
+    ToggleFolderCollapsed {
+        folder_id: String,
+    },
+    MoveFolder {
+        folder_id: String,
+        #[serde(default)]
+        parent_id: Option<String>,
+        #[serde(default)]
+        target_index: Option<usize>,
+    },
+    DeleteFolder {
+        folder_id: String,
+        #[serde(default)]
+        close_tabs: bool,
+    },
+    ToggleSidebar,
+    SetSidebarWidth {
+        width: i32,
+    },
+    OpenDevtools,
+    FocusOmnibox,
+    SetSkin {
+        skin: String,
+    },
+    SuspendTab {
+        tab_id: String,
+    },
+    SuspendInactiveTabs,
+    ToggleAutoPip,
+    EnterPip {
+        #[serde(default)]
+        tab_id: Option<String>,
+    },
+    ExitPip {
+        #[serde(default)]
+        activate: bool,
+    },
+    TogglePipMute,
+    TogglePipPlayPause,
+    TogglePipVideoFocus,
+    SetPipCorner {
+        corner: String,
+    },
+    SetPipSize {
+        size: String,
+    },
+    PipDragStart,
+    PipDragMove {
+        dx: i32,
+        dy: i32,
+    },
+    OpenSettings,
+    SetSearchEngine {
+        template: String,
+    },
+}

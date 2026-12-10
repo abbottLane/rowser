@@ -1,0 +1,838 @@
+<!DOCTYPE html>
+<html lang="en" data-skin="neon-deck">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Settings — Rowser</title>
+  <link rel="stylesheet" href="rowser://ui/skin.css" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      min-height: 100vh;
+      background-color: var(--page-bg);
+      color: var(--text-primary);
+      font-family: var(--font-ui);
+      font-size: 13.5px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      background-image:
+        radial-gradient(ellipse 70% 38% at 50% -10%, rgba(var(--neon-primary-rgb), 0.14), transparent 68%),
+        radial-gradient(ellipse 46% 32% at 86% 8%, rgba(var(--neon-secondary-rgb), 0.09), transparent 64%),
+        linear-gradient(rgba(var(--neon-primary-rgb), 0.025) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(var(--neon-primary-rgb), 0.025) 1px, transparent 1px);
+      background-size: 100% 100%, 100% 100%, 36px 36px, 36px 36px;
+      background-attachment: fixed;
+    }
+
+    body::-webkit-scrollbar { width: 6px; }
+    body::-webkit-scrollbar-track { background: transparent; }
+    body::-webkit-scrollbar-thumb { background: rgba(var(--neon-primary-rgb), 0.22); border-radius: 99px; }
+
+    .page {
+      max-width: 880px;
+      margin: 0 auto;
+      padding: 30px 24px 48px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    /* Header Plate */
+    .settings-hero {
+      padding: 14px 18px;
+      border-radius: 7px;
+      border: 1px solid var(--border-subtle);
+      box-shadow: inset 0 1px 0 var(--bevel-light), 0 14px 36px rgba(0, 0, 0, 0.48);
+      clip-path: polygon(
+        10px 0, 100% 0, 100% calc(100% - 10px),
+        calc(100% - 10px) 100%, 0 100%, 0 10px
+      );
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .hero-top {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .hero-title {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      color: var(--neon-primary);
+      text-shadow: var(--lcd-glow);
+      flex-shrink: 0;
+    }
+
+    .hero-status {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      letter-spacing: 0.08em;
+      color: var(--neon-ok);
+      flex-shrink: 0;
+    }
+
+    .hero-sub {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+    }
+
+    /* Section Panels */
+    .panel {
+      background: var(--card-bg);
+      border: 1px solid var(--border-subtle);
+      border-radius: 7px;
+      overflow: hidden;
+      box-shadow: inset 0 1px 0 var(--bevel-light), 0 10px 28px rgba(0, 0, 0, 0.40);
+    }
+
+    .panel-head {
+      padding: 11px 16px;
+      border-bottom: 1px solid var(--border-subtle);
+      background: var(--chassis-plate);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .panel-title {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--neon-primary);
+      text-shadow: 0 0 8px rgba(var(--neon-primary-rgb), 0.35);
+    }
+
+    .panel-tag {
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      color: var(--text-muted);
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    .panel-body {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    /* Skin Grid */
+    .skins-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(182px, 1fr));
+      gap: 10px;
+    }
+
+    .skin-card {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border-subtle);
+      background: var(--chassis-inset-2);
+      text-align: left;
+      cursor: pointer;
+      color: var(--text-primary);
+      transition: border-color var(--ease-cyber), transform var(--ease-cyber), box-shadow var(--ease-cyber);
+    }
+
+    .skin-card:hover {
+      border-color: var(--border-strong);
+      transform: translateY(-1px);
+    }
+
+    .skin-card.active {
+      border-color: var(--neon-primary);
+      box-shadow: 0 0 16px rgba(var(--neon-primary-rgb), 0.28), inset 0 0 12px rgba(var(--neon-primary-rgb), 0.08);
+    }
+
+    .skin-preview {
+      height: 36px;
+      border-radius: 4px;
+      border: 1px solid rgba(255, 255, 255, 0.10);
+      padding: 6px 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .skin-preview-bars {
+      display: flex;
+      align-items: flex-end;
+      gap: 2px;
+      height: 18px;
+    }
+
+    .skin-preview-bars span {
+      width: 3px;
+      border-radius: 1px;
+    }
+
+    .skin-card-name {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .skin-active-pill {
+      font-size: 9px;
+      padding: 1px 5px;
+      border-radius: 3px;
+      background: rgba(var(--neon-primary-rgb), 0.16);
+      color: var(--neon-primary);
+      border: 1px solid rgba(var(--neon-primary-rgb), 0.45);
+    }
+
+    .skin-card-desc {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      line-height: 1.35;
+    }
+
+    /* Setting Rows */
+    .setting-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      padding-top: 12px;
+      border-top: 1px solid rgba(255, 255, 255, 0.05);
+    }
+
+    .setting-row:first-child {
+      padding-top: 0;
+      border-top: none;
+    }
+
+    .setting-info {
+      flex: 1;
+      min-width: 220px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .setting-label {
+      font-weight: 600;
+      color: var(--text-primary);
+      font-size: 13px;
+    }
+
+    .setting-desc {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .setting-control {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    /* Segmented cyber buttons */
+    .seg-group {
+      display: inline-flex;
+      gap: 4px;
+      padding: 3px;
+      background: var(--chassis-inset);
+      border: 1px solid var(--border-subtle);
+      border-radius: 5px;
+    }
+
+    .seg-btn {
+      height: 26px;
+      padding: 0 10px;
+      border-radius: 3px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      cursor: pointer;
+    }
+
+    .seg-btn.active {
+      color: var(--neon-primary);
+      border-color: var(--neon-primary);
+      box-shadow: 0 0 10px rgba(var(--neon-primary-rgb), 0.28);
+    }
+
+    /* Cyber toggle switch */
+    .toggle-btn {
+      height: 28px;
+      min-width: 78px;
+      padding: 0 12px;
+      border-radius: 4px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      cursor: pointer;
+    }
+
+    .toggle-btn.on {
+      color: var(--neon-ok);
+      border-color: rgba(var(--neon-ok-rgb), 0.55);
+      box-shadow: 0 0 10px rgba(var(--neon-ok-rgb), 0.25);
+    }
+
+    /* Slider */
+    .range-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    input[type="range"] {
+      width: 150px;
+      accent-color: var(--neon-primary);
+      cursor: pointer;
+    }
+
+    .mono-val {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--neon-primary);
+      min-width: 44px;
+      text-align: right;
+    }
+
+    /* Search template input */
+    .search-custom-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+    }
+
+    .cyber-input {
+      flex: 1;
+      height: 32px;
+      padding: 0 10px;
+      border-radius: 4px;
+      border: 1px solid var(--border-subtle);
+      background: var(--chassis-inset);
+      color: var(--lcd-text);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      outline: none;
+    }
+
+    .cyber-input:focus {
+      border-color: var(--neon-primary);
+      box-shadow: 0 0 10px rgba(var(--neon-primary-rgb), 0.22);
+    }
+
+    .action-btn {
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 4px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      cursor: pointer;
+      color: var(--neon-primary);
+    }
+
+    /* Shortcuts table */
+    .shortcuts-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      gap: 8px;
+    }
+
+    .shortcut-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      border-radius: 4px;
+      background: var(--chassis-inset-2);
+      border: 1px solid rgba(255, 255, 255, 0.05);
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    .shortcut-item kbd {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--neon-primary);
+      padding: 2px 6px;
+      border-radius: 3px;
+      background: rgba(var(--neon-primary-rgb), 0.10);
+      border: 1px solid rgba(var(--neon-primary-rgb), 0.28);
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header class="settings-hero cyber-chassis">
+      <div class="hero-top">
+        <span class="cyber-led"></span>
+        <span class="hero-title">ROWSER // SYSTEM SETTINGS</span>
+        <span class="winamp-grip"></span>
+        <span class="hero-status" id="save-status">AUTO-SYNCED</span>
+      </div>
+      <p class="hero-sub">All preferences persist automatically to your local <code>workspace.json</code> across restarts.</p>
+    </header>
+
+    <!-- 1. Skins & Appearance -->
+    <section class="panel">
+      <div class="panel-head">
+        <span class="panel-title">Skins &amp; Interface</span>
+        <span class="panel-tag">Winamp Cyberpunk Engine</span>
+      </div>
+      <div class="panel-body">
+        <div class="skins-grid" id="skins-grid"></div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-label">Left Sidebar Width</span>
+            <span class="setting-desc">Adjust the width of the persistent folder &amp; tab sidebar (220px – 480px).</span>
+          </div>
+          <div class="setting-control range-wrap">
+            <input type="range" id="sidebar-width-slider" min="220" max="480" step="4" value="286" />
+            <span class="mono-val" id="sidebar-width-val">286px</span>
+            <button type="button" class="seg-btn cyber-btn" id="btn-reset-width">Reset</button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-label">Sidebar Visibility</span>
+            <span class="setting-desc">Toggle the left sidebar deck (also accessible via Ctrl+B).</span>
+          </div>
+          <div class="setting-control">
+            <button type="button" class="toggle-btn cyber-btn" id="btn-toggle-sidebar">VISIBLE</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. Window-in-Window (PiP Mini Deck) -->
+    <section class="panel">
+      <div class="panel-head">
+        <span class="panel-title">Window-in-Window (Video Mini Deck)</span>
+        <span class="panel-tag">YouTube · Netflix · Twitch · HTML5</span>
+      </div>
+      <div class="panel-body">
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-label">Automatic Video Pop-Out</span>
+            <span class="setting-desc">Automatically float playing videos into a Window-in-Window Mini Deck when you switch tabs.</span>
+          </div>
+          <div class="setting-control">
+            <button type="button" class="toggle-btn cyber-btn" id="btn-auto-pip">
+              <span class="cyber-led" id="auto-pip-led"></span>
+              <span id="auto-pip-text">ON</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-label">Default Corner Position</span>
+            <span class="setting-desc">Corner where the floating Mini Deck anchors inside the browser.</span>
+          </div>
+          <div class="setting-control">
+            <div class="seg-group" id="pip-corner-group"></div>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-label">Default Mini-Deck Size</span>
+            <span class="setting-desc">Choose compact, balanced, or theater mini-window dimensions.</span>
+          </div>
+          <div class="setting-control">
+            <div class="seg-group" id="pip-size-group"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. Search Engine -->
+    <section class="panel">
+      <div class="panel-head">
+        <span class="panel-title">Search Engine</span>
+        <span class="panel-tag">Omnibox Queries</span>
+      </div>
+      <div class="panel-body">
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-label">Quick Presets</span>
+            <span class="setting-desc">Used whenever you type a search query in the omnibox or new-tab bar.</span>
+          </div>
+          <div class="setting-control">
+            <div class="seg-group" id="search-presets"></div>
+          </div>
+        </div>
+        <div class="search-custom-row">
+          <input type="text" id="search-template-input" class="cyber-input" placeholder="https://duckduckgo.com/?q={}" spellcheck="false" />
+          <button type="button" class="action-btn cyber-btn" id="btn-save-search">Save</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Performance & Memory -->
+    <section class="panel">
+      <div class="panel-head">
+        <span class="panel-title">Performance &amp; Memory</span>
+        <span class="panel-tag">Chromium Tab Hibernation</span>
+      </div>
+      <div class="panel-body">
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-label">Background Tab Hibernation</span>
+            <span class="setting-desc" id="memory-stats">Checking loaded tabs...</span>
+          </div>
+          <div class="setting-control">
+            <button type="button" class="action-btn cyber-btn" id="btn-sleep-all">&#9889; Sleep Background Tabs</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. Keyboard Shortcuts -->
+    <section class="panel">
+      <div class="panel-head">
+        <span class="panel-title">Keyboard Shortcuts</span>
+        <span class="panel-tag">Global Controls</span>
+      </div>
+      <div class="panel-body">
+        <div class="shortcuts-grid">
+          <div class="shortcut-item"><span>New Tab</span><kbd>Ctrl+T</kbd></div>
+          <div class="shortcut-item"><span>Close Active Tab</span><kbd>Ctrl+W</kbd></div>
+          <div class="shortcut-item"><span>Reopen Closed Tab</span><kbd>Ctrl+Shift+T</kbd></div>
+          <div class="shortcut-item"><span>Focus Address Bar</span><kbd>Ctrl+L</kbd></div>
+          <div class="shortcut-item"><span>Toggle Left Sidebar</span><kbd>Ctrl+B</kbd></div>
+          <div class="shortcut-item"><span>New Folder</span><kbd>Ctrl+Shift+F</kbd></div>
+          <div class="shortcut-item"><span>Window-in-Window</span><kbd>Ctrl+Shift+P</kbd></div>
+          <div class="shortcut-item"><span>Open Settings</span><kbd>Ctrl+,</kbd></div>
+          <div class="shortcut-item"><span>Reload Tab</span><kbd>Ctrl+R / F5</kbd></div>
+          <div class="shortcut-item"><span>Back / Forward</span><kbd>Alt+&#8592; / &#8594;</kbd></div>
+          <div class="shortcut-item"><span>Next / Prev Tab</span><kbd>Ctrl+Tab</kbd></div>
+          <div class="shortcut-item"><span>Chromium DevTools</span><kbd>F12</kbd></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const SKINS = [
+        {
+          id: "neon-deck",
+          label: "NEON DECK",
+          desc: "Obsidian gunmetal chassis with electric cyan & plasma magenta phosphor.",
+          bg: "#0c101b",
+          c1: "#00f0ff",
+          c2: "#ff2a85"
+        },
+        {
+          id: "winamp-2099",
+          label: "WINAMP 2099",
+          desc: "Classic metallic titanium bevels, phosphor-green CRT LCD, and amber peaks.",
+          bg: "#1e2433",
+          c1: "#39ff14",
+          c2: "#ffb800"
+        },
+        {
+          id: "arasaka-gold",
+          label: "KURO GOLD",
+          desc: "Matte stealth carbon-black hardware with cyber-amber & crimson trim.",
+          bg: "#0e0d12",
+          c1: "#ffbe0b",
+          c2: "#ff2e4c"
+        },
+        {
+          id: "ghost-shell",
+          label: "GHOST MATRIX",
+          desc: "Deep indigo glassmorphic deck with cyber-mint & ultraviolet rim glow.",
+          bg: "#0c1326",
+          c1: "#2ef2c6",
+          c2: "#b266ff"
+        }
+      ];
+
+      const CORNERS = [
+        { id: "bottom-right", label: "Bottom Right" },
+        { id: "bottom-left", label: "Bottom Left" },
+        { id: "top-left", label: "Top Left" },
+        { id: "top-right", label: "Top Right" }
+      ];
+
+      const SIZES = [
+        { id: "sm", label: "Small" },
+        { id: "md", label: "Medium" },
+        { id: "lg", label: "Large" }
+      ];
+
+      const SEARCH_PRESETS = [
+        { label: "DuckDuckGo", tpl: "https://duckduckgo.com/?q={}" },
+        { label: "Google", tpl: "https://www.google.com/search?q={}" },
+        { label: "Brave", tpl: "https://search.brave.com/search?q={}" },
+        { label: "Kagi", tpl: "https://kagi.com/search?q={}" },
+        { label: "Perplexity", tpl: "https://www.perplexity.ai/search?q={}" }
+      ];
+
+      const pending = [];
+      let synced = false;
+      let retryTimer = null;
+      let state = {
+        folders: [],
+        tabs: [],
+        runtime: {},
+        active_tab_id: null,
+        sidebar_collapsed: false,
+        sidebar_width: 286,
+        save_status: "saved",
+        skin: "neon-deck",
+        search_engine_template: "https://duckduckgo.com/?q={}",
+        auto_pip: true,
+        pip: { corner: "bottom-right", size: "md" }
+      };
+
+      const elSkinsGrid = document.getElementById("skins-grid");
+      const elWidthSlider = document.getElementById("sidebar-width-slider");
+      const elWidthVal = document.getElementById("sidebar-width-val");
+      const elResetWidth = document.getElementById("btn-reset-width");
+      const elToggleSidebar = document.getElementById("btn-toggle-sidebar");
+      const elAutoPipBtn = document.getElementById("btn-auto-pip");
+      const elAutoPipLed = document.getElementById("auto-pip-led");
+      const elAutoPipText = document.getElementById("auto-pip-text");
+      const elCornerGroup = document.getElementById("pip-corner-group");
+      const elSizeGroup = document.getElementById("pip-size-group");
+      const elSearchPresets = document.getElementById("search-presets");
+      const elSearchInput = document.getElementById("search-template-input");
+      const elSaveSearch = document.getElementById("btn-save-search");
+      const elMemoryStats = document.getElementById("memory-stats");
+      const elSleepAll = document.getElementById("btn-sleep-all");
+      const elSaveStatus = document.getElementById("save-status");
+
+      function sendCmd(cmd) {
+        if (typeof window.__rowserSend === "function") {
+          while (pending.length) {
+            try { window.__rowserSend(JSON.stringify(pending.shift())); } catch (_) {}
+          }
+          try { window.__rowserSend(JSON.stringify(cmd)); return; } catch (_) {}
+        }
+        pending.push(cmd);
+      }
+
+      function render() {
+        document.documentElement.setAttribute("data-skin", state.skin || "neon-deck");
+        elSaveStatus.textContent = state.save_status === "error" ? "SYNC ERROR" : "AUTO-SYNCED";
+
+        // 1. Skins
+        elSkinsGrid.innerHTML = SKINS.map((s) => {
+          const active = s.id === state.skin;
+          const heights = [6, 12, 16, 10, 18, 13, 8, 15];
+          const bars = heights.map((h, idx) => {
+            const col = idx % 3 === 0 ? s.c2 : s.c1;
+            return '<span style="height:' + h + 'px;background:' + col + ';box-shadow:0 0 6px ' + col + '"></span>';
+          }).join("");
+          return (
+            '<button type="button" class="skin-card' + (active ? " active" : "") + '" data-skin-id="' + s.id + '">' +
+              '<div class="skin-preview" style="background:' + s.bg + '">' +
+                '<span style="font-family:var(--font-mono);font-size:10px;font-weight:800;color:' + s.c1 + ';text-shadow:0 0 8px ' + s.c1 + '">20:99</span>' +
+                '<div class="skin-preview-bars">' + bars + '</div>' +
+              '</div>' +
+              '<div class="skin-card-name">' +
+                '<span>' + s.label + '</span>' +
+                (active ? '<span class="skin-active-pill">ACTIVE</span>' : '') +
+              '</div>' +
+              '<div class="skin-card-desc">' + s.desc + '</div>' +
+            '</button>'
+          );
+        }).join("");
+
+        // 2. Sidebar controls
+        elWidthSlider.value = String(state.sidebar_width || 286);
+        elWidthVal.textContent = (state.sidebar_width || 286) + "px";
+        elToggleSidebar.textContent = state.sidebar_collapsed ? "COLLAPSED" : "VISIBLE";
+        elToggleSidebar.classList.toggle("on", !state.sidebar_collapsed);
+
+        // 3. Window-in-Window
+        const autoOn = state.auto_pip !== false;
+        elAutoPipBtn.classList.toggle("on", autoOn);
+        elAutoPipText.textContent = autoOn ? "ON" : "OFF";
+        elAutoPipLed.style.opacity = autoOn ? "1" : "0.22";
+
+        const curCorner = (state.pip && state.pip.corner) || "bottom-right";
+        elCornerGroup.innerHTML = CORNERS.map((c) => (
+          '<button type="button" class="seg-btn cyber-btn' + (c.id === curCorner ? " active" : "") + '" data-pip-corner="' + c.id + '">' + c.label + '</button>'
+        )).join("");
+
+        const curSize = (state.pip && state.pip.size) || "md";
+        elSizeGroup.innerHTML = SIZES.map((sz) => (
+          '<button type="button" class="seg-btn cyber-btn' + (sz.id === curSize ? " active" : "") + '" data-pip-size="' + sz.id + '">' + sz.label + '</button>'
+        )).join("");
+
+        // 4. Search engine
+        const curTpl = state.search_engine_template || "https://duckduckgo.com/?q={}";
+        elSearchPresets.innerHTML = SEARCH_PRESETS.map((p) => (
+          '<button type="button" class="seg-btn cyber-btn' + (p.tpl === curTpl ? " active" : "") + '" data-search-tpl="' + p.tpl + '">' + p.label + '</button>'
+        )).join("");
+        if (document.activeElement !== elSearchInput) {
+          elSearchInput.value = curTpl;
+        }
+
+        // 5. Memory stats
+        const total = state.tabs.length;
+        const loadedBg = state.tabs.reduce((acc, t) => {
+          if (t.id === state.active_tab_id) return acc;
+          const rt = state.runtime && state.runtime[t.id];
+          return acc + (rt && rt.loaded ? 1 : 0);
+        }, 0);
+        const loadedTotal = state.tabs.reduce((acc, t) => {
+          const rt = state.runtime && state.runtime[t.id];
+          return acc + (rt && rt.loaded ? 1 : 0);
+        }, 0);
+        elMemoryStats.textContent =
+          loadedTotal + " of " + total + " tabs loaded in memory (" + loadedBg + " background tab" + (loadedBg === 1 ? "" : "s") + " eligible to sleep).";
+        elSleepAll.disabled = loadedBg === 0;
+        elSleepAll.style.opacity = loadedBg === 0 ? "0.4" : "1";
+      }
+
+      elSkinsGrid.addEventListener("click", (e) => {
+        const card = e.target.closest("[data-skin-id]");
+        if (!card) return;
+        const id = card.getAttribute("data-skin-id");
+        state.skin = id;
+        render();
+        sendCmd({ type: "set_skin", skin: id });
+      });
+
+      elWidthSlider.addEventListener("input", () => {
+        const w = parseInt(elWidthSlider.value, 10) || 286;
+        elWidthVal.textContent = w + "px";
+        state.sidebar_width = w;
+        sendCmd({ type: "set_sidebar_width", width: w });
+      });
+
+      elResetWidth.addEventListener("click", () => {
+        state.sidebar_width = 286;
+        render();
+        sendCmd({ type: "set_sidebar_width", width: 286 });
+      });
+
+      elToggleSidebar.addEventListener("click", () => sendCmd({ type: "toggle_sidebar" }));
+      elAutoPipBtn.addEventListener("click", () => sendCmd({ type: "toggle_auto_pip" }));
+
+      elCornerGroup.addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-pip-corner]");
+        if (!btn) return;
+        sendCmd({ type: "set_pip_corner", corner: btn.getAttribute("data-pip-corner") });
+      });
+
+      elSizeGroup.addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-pip-size]");
+        if (!btn) return;
+        sendCmd({ type: "set_pip_size", size: btn.getAttribute("data-pip-size") });
+      });
+
+      elSearchPresets.addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-search-tpl]");
+        if (!btn) return;
+        const tpl = btn.getAttribute("data-search-tpl");
+        elSearchInput.value = tpl;
+        sendCmd({ type: "set_search_engine", template: tpl });
+      });
+
+      elSaveSearch.addEventListener("click", () => {
+        const tpl = elSearchInput.value.trim();
+        if (!tpl.includes("{}") || (!tpl.startsWith("https://") && !tpl.startsWith("http://"))) {
+          elSearchInput.focus();
+          return;
+        }
+        sendCmd({ type: "set_search_engine", template: tpl });
+      });
+
+      elSearchInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          elSaveSearch.click();
+        }
+      });
+
+      elSleepAll.addEventListener("click", () => {
+        if (!elSleepAll.disabled) sendCmd({ type: "suspend_inactive_tabs" });
+      });
+
+      window.__rowserSync = (snapshot) => {
+        if (!snapshot || typeof snapshot !== "object") return;
+        synced = true;
+        if (retryTimer) { clearInterval(retryTimer); retryTimer = null; }
+        state = {
+          folders: Array.isArray(snapshot.folders) ? snapshot.folders : [],
+          tabs: Array.isArray(snapshot.tabs) ? snapshot.tabs : [],
+          runtime: snapshot.runtime && typeof snapshot.runtime === "object" ? snapshot.runtime : {},
+          active_tab_id: snapshot.active_tab_id || null,
+          sidebar_collapsed: Boolean(snapshot.sidebar_collapsed),
+          sidebar_width: typeof snapshot.sidebar_width === "number" ? snapshot.sidebar_width : 286,
+          save_status: snapshot.save_status || "saved",
+          skin: snapshot.skin || "neon-deck",
+          search_engine_template: snapshot.search_engine_template || "https://duckduckgo.com/?q={}",
+          auto_pip: snapshot.auto_pip !== false,
+          pip: snapshot.pip || { corner: "bottom-right", size: "md" }
+        };
+        render();
+      };
+
+      function bootstrap() {
+        render();
+        let tries = 0;
+        const req = () => {
+          if (synced || tries > 20) {
+            if (retryTimer) { clearInterval(retryTimer); retryTimer = null; }
+            return;
+          }
+          tries += 1;
+          sendCmd({ type: "request_state" });
+        };
+        req();
+        retryTimer = setInterval(req, 120);
+      }
+
+      if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", bootstrap);
+      else bootstrap();
+    })();
+  </script>
+</body>
+</html>

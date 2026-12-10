@@ -1,0 +1,598 @@
+use cef::*;
+use std::sync::{Arc, Mutex};
+
+use super::controller::BrowserController;
+use super::pip::MSG_VIDEO_PROBE_RESULT;
+use crate::model::UiCommand;
+
+pub const PROCESS_MSG_CMD: &str = "rowser_cmd";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChromeRole {
+    Sidebar,
+    Toolbar,
+    PipBar,
+}
+
+fn parse_cmd_from_process_message(message: Option<&mut ProcessMessage>) -> Option<UiCommand> {
+    let msg = message?;
+    let name = CefString::from(&msg.name()).to_string();
+    if name != PROCESS_MSG_CMD {
+        return None;
+    }
+    let args = msg.argument_list()?;
+    if args.size() == 0 {
+        return None;
+    }
+    let payload = CefString::from(&args.string(0)).to_string();
+    match serde_json::from_str::<UiCommand>(&payload) {
+        Ok(cmd) => Some(cmd),
+        Err(err) => {
+            eprintln!("[rowser] failed to parse UiCommand JSON: {err} (payload: {payload})");
+            None
+        }
+    }
+}
+
+fn handle_global_shortcut(
+    controller: &Arc<Mutex<BrowserController>>,
+    event: Option<&KeyEvent>,
+) -> bool {
+    let Some(ev) = event else {
+        return false;
+    };
+    if ev.type_ != KeyEventType::RAWKEYDOWN {
+        return false;
+    }
+
+    #[cfg(target_os = "macos")]
+    let ctrl = (ev.modifiers & sys::cef_event_flags_t::EVENTFLAG_COMMAND_DOWN.0) != 0;
+    #[cfg(not(target_os = "macos"))]
+    let ctrl = (ev.modifiers & sys::cef_event_flags_t::EVENTFLAG_CONTROL_DOWN.0) != 0;
+    let shift = (ev.modifiers & sys::cef_event_flags_t::EVENTFLAG_SHIFT_DOWN.0) != 0;
+    let alt = (ev.modifiers & sys::cef_event_flags_t::EVENTFLAG_ALT_DOWN.0) != 0;
+    let key = ev.windows_key_code;
+
+    // Key codes (Chromium VKEY_* / Windows VK_*)
+    const VK_TAB: i32 = 0x09;
+    const VK_LEFT: i32 = 0x25;
+    const VK_RIGHT: i32 = 0x27;
+    const VK_B: i32 = 0x42;
+    const VK_F: i32 = 0x46;
+    const VK_I: i32 = 0x49;
+    const VK_L: i32 = 0x4C;
+    const VK_P: i32 = 0x50;
+    const VK_R: i32 = 0x52;
+    const VK_T: i32 = 0x54;
+    const VK_W: i32 = 0x57;
+    const VK_F5: i32 = 0x74;
+    const VK_F12: i32 = 0x7B;
+    const VK_OEM_COMMA: i32 = 0xBC;
+
+    if ctrl && !alt && !shift && key == VK_OEM_COMMA {
+        BrowserController::post_command(controller, UiCommand::OpenSettings);
+        return true;
+    }
+
+    if ctrl && !alt && !shift && key == VK_T {
+        BrowserController::post_shortcut_new_tab(controller);
+        return true;
+    }
+    if ctrl && !alt && shift && key == VK_T {
+        BrowserController::post_command(controller, UiCommand::ReopenClosedTab);
+        return true;
+    }
+    if ctrl && !alt && !shift && key == VK_W {
+        BrowserController::post_shortcut_close_active_tab(controller);
+        return true;
+    }
+    if ctrl && !alt && !shift && key == VK_L {
+        BrowserController::post_command(controller, UiCommand::FocusOmnibox);
+        return true;
+    }
+    if ctrl && !alt && !shift && key == VK_B {
+        BrowserController::post_command(controller, UiCommand::ToggleSidebar);
+        return true;
+    }
+    if ctrl && !alt && shift && key == VK_F {
+        BrowserController::post_focus_new_folder(controller);
+        return true;
+    }
+    if ctrl && !alt && shift && key == VK_P {
+        BrowserController::post_shortcut_toggle_pip(controller);
+        return true;
+    }
+    if (ctrl && !alt && !shift && key == VK_R) || (!ctrl && !alt && !shift && key == VK_F5) {
+        BrowserController::post_command(controller, UiCommand::Reload);
+        return true;
+    }
+    if (!ctrl && !alt && !shift && key == VK_F12) || (ctrl && !alt && shift && key == VK_I) {
+        BrowserController::post_command(controller, UiCommand::OpenDevtools);
+        return true;
+    }
+    if !ctrl && alt && !shift && key == VK_LEFT {
+        BrowserController::post_command(controller, UiCommand::GoBack);
+        return true;
+    }
+    if !ctrl && alt && !shift && key == VK_RIGHT {
+        BrowserController::post_command(controller, UiCommand::GoForward);
+        return true;
+    }
+    if ctrl && !alt && key == VK_TAB {
+        BrowserController::post_cycle_tab(controller, !shift);
+        return true;
+    }
+
+    false
+}
+
+fn extract_first_favicon(icon_urls: Option<&mut CefStringList>) -> Option<String> {
+    let list = icon_urls?;
+    let raw: *mut sys::_cef_string_list_t = list.into();
+    if raw.is_null() {
+        return None;
+    }
+    unsafe {
+        let count = sys::cef_string_list_size(raw);
+        for i in 0..count {
+            let mut val: sys::cef_string_t = std::mem::zeroed();
+            if sys::cef_string_list_value(raw, i, &mut val) > 0 {
+                let s = CefString::from(std::ptr::from_ref(&val)).to_string();
+                if !s.is_empty() {
+                    return Some(s);
+                }
+            }
+        }
+    }
+    None
+}
+
+// ============================================================================
+// Chrome UI Client (Sidebar + Toolbar BrowserViews)
+// ============================================================================
+
+wrap_client! {
+    pub struct ChromeUiClient {
+        controller: Arc<Mutex<BrowserController>>,
+        role: ChromeRole,
+    }
+
+    impl Client {
+        fn life_span_handler(&self) -> Option<LifeSpanHandler> {
+            Some(ChromeLifeSpanHandler::new(
+                self.controller.clone(),
+                self.role,
+            ))
+        }
+
+        fn load_handler(&self) -> Option<LoadHandler> {
+            Some(ChromeLoadHandler::new(self.controller.clone()))
+        }
+
+        fn keyboard_handler(&self) -> Option<KeyboardHandler> {
+            Some(RowserKeyboardHandler::new(self.controller.clone()))
+        }
+
+        fn on_process_message_received(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _source_process: ProcessId,
+            message: Option<&mut ProcessMessage>,
+        ) -> ::std::os::raw::c_int {
+            if let Some(cmd) = parse_cmd_from_process_message(message) {
+                BrowserController::post_command(&self.controller, cmd);
+                return 1;
+            }
+            0
+        }
+    }
+}
+
+wrap_life_span_handler! {
+    struct ChromeLifeSpanHandler {
+        controller: Arc<Mutex<BrowserController>>,
+        role: ChromeRole,
+    }
+
+    impl LifeSpanHandler {
+        fn on_after_created(&self, browser: Option<&mut Browser>) {
+            if let Some(browser) = browser {
+                BrowserController::on_chrome_browser_created(
+                    &self.controller,
+                    self.role,
+                    browser.clone(),
+                );
+            }
+        }
+
+        fn on_before_close(&self, browser: Option<&mut Browser>) {
+            if let Some(browser) = browser {
+                BrowserController::on_browser_before_close(&self.controller, browser.identifier());
+            }
+        }
+    }
+}
+
+wrap_load_handler! {
+    struct ChromeLoadHandler {
+        controller: Arc<Mutex<BrowserController>>,
+    }
+
+    impl LoadHandler {
+        fn on_load_end(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _http_status_code: ::std::os::raw::c_int,
+        ) {
+            if frame.is_some_and(|f| f.is_main() != 0) {
+                BrowserController::post_force_sync_ui(&self.controller);
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Web Tab Client (Every User Web Tab + rowser://newtab)
+// ============================================================================
+
+wrap_client! {
+    pub struct WebTabClient {
+        controller: Arc<Mutex<BrowserController>>,
+        tab_id: String,
+    }
+
+    impl Client {
+        fn display_handler(&self) -> Option<DisplayHandler> {
+            Some(WebTabDisplayHandler::new(
+                self.controller.clone(),
+                self.tab_id.clone(),
+            ))
+        }
+
+        fn load_handler(&self) -> Option<LoadHandler> {
+            Some(WebTabLoadHandler::new(
+                self.controller.clone(),
+                self.tab_id.clone(),
+            ))
+        }
+
+        fn life_span_handler(&self) -> Option<LifeSpanHandler> {
+            Some(WebTabLifeSpanHandler::new(
+                self.controller.clone(),
+                self.tab_id.clone(),
+            ))
+        }
+
+        fn keyboard_handler(&self) -> Option<KeyboardHandler> {
+            Some(RowserKeyboardHandler::new(self.controller.clone()))
+        }
+
+        fn on_process_message_received(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _source_process: ProcessId,
+            message: Option<&mut ProcessMessage>,
+        ) -> ::std::os::raw::c_int {
+            if let Some(msg) = message.as_ref() {
+                let name = CefString::from(&msg.name()).to_string();
+                if name == MSG_VIDEO_PROBE_RESULT {
+                    if let Some(args) = msg.argument_list()
+                        && args.size() >= 2
+                    {
+                        let tab_id = CefString::from(&args.string(0)).to_string();
+                        let playing = args.bool(1) != 0;
+                        BrowserController::post_video_probe_result(
+                            &self.controller,
+                            tab_id,
+                            playing,
+                        );
+                    }
+                    return 1;
+                }
+            }
+
+            // Security boundary: only built-in rowser:// pages (such as rowser://newtab)
+            // are allowed to invoke Rowser browser commands.
+            let is_rowser_origin = frame
+                .map(|f| CefString::from(&f.url()).to_string())
+                .is_some_and(|url| url.starts_with("rowser://"));
+            if !is_rowser_origin {
+                return 0;
+            }
+            if let Some(cmd) = parse_cmd_from_process_message(message) {
+                BrowserController::post_command(&self.controller, cmd);
+                return 1;
+            }
+            0
+        }
+    }
+}
+
+wrap_display_handler! {
+    struct WebTabDisplayHandler {
+        controller: Arc<Mutex<BrowserController>>,
+        tab_id: String,
+    }
+
+    impl DisplayHandler {
+        fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
+            let title = title.map(|t| t.to_string()).unwrap_or_default();
+            if !title.is_empty() {
+                BrowserController::on_tab_title_change(&self.controller, &self.tab_id, title);
+            }
+        }
+
+        fn on_address_change(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            url: Option<&CefString>,
+        ) {
+            if frame.is_some_and(|f| f.is_main() != 0) {
+                let url = url.map(|u| u.to_string()).unwrap_or_default();
+                if !url.is_empty() && !url.starts_with("data:text/html;charset=utf-8,<!--rowser-error-->") {
+                    BrowserController::on_tab_address_change(&self.controller, &self.tab_id, url);
+                }
+            }
+        }
+
+        fn on_favicon_urlchange(
+            &self,
+            _browser: Option<&mut Browser>,
+            icon_urls: Option<&mut CefStringList>,
+        ) {
+            let favicon = extract_first_favicon(icon_urls);
+            BrowserController::on_tab_favicon_change(&self.controller, &self.tab_id, favicon);
+        }
+    }
+}
+
+wrap_load_handler! {
+    struct WebTabLoadHandler {
+        controller: Arc<Mutex<BrowserController>>,
+        tab_id: String,
+    }
+
+    impl LoadHandler {
+        fn on_loading_state_change(
+            &self,
+            _browser: Option<&mut Browser>,
+            is_loading: ::std::os::raw::c_int,
+            can_go_back: ::std::os::raw::c_int,
+            can_go_forward: ::std::os::raw::c_int,
+        ) {
+            BrowserController::on_tab_loading_state(
+                &self.controller,
+                &self.tab_id,
+                is_loading != 0,
+                can_go_back != 0,
+                can_go_forward != 0,
+            );
+        }
+
+        fn on_load_end(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _http_status_code: ::std::os::raw::c_int,
+        ) {
+            if let Some(frame) = frame
+                && frame.is_main() != 0
+            {
+                let url = CefString::from(&frame.url()).to_string();
+                if url.starts_with("rowser://") {
+                    BrowserController::post_force_sync_ui(&self.controller);
+                }
+            }
+        }
+
+        fn on_load_error(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            error_code: Errorcode,
+            error_text: Option<&CefString>,
+            failed_url: Option<&CefString>,
+        ) {
+            if error_code == Errorcode::ABORTED {
+                return;
+            }
+            let Some(frame) = frame else { return };
+            if frame.is_main() == 0 {
+                return;
+            }
+            let failed_url = failed_url
+                .map(|u| u.to_string())
+                .unwrap_or_else(|| "unknown URL".to_string());
+            let error_text = error_text
+                .map(|t| t.to_string())
+                .unwrap_or_else(|| "Page failed to load".to_string());
+
+            let escaped_url = html_escape(&failed_url);
+            let escaped_err = html_escape(&error_text);
+            let html = format!(
+                "<!--rowser-error--><!doctype html><html><head><meta charset='utf-8'><title>Page Failed to Load</title>\
+                <style>body{{margin:0;background:#0e1015;color:#e5e7eb;font-family:system-ui,-apple-system,sans-serif;\
+                display:flex;align-items:center;justify-content:center;min-height:100vh;}}\
+                .card{{max-width:520px;padding:32px;border-radius:14px;background:#161920;border:1px solid rgba(255,255,255,.08);}}\
+                h1{{margin:0 0 8px;font-size:20px;}}p{{margin:6px 0;color:#9ca3af;font-size:14px;word-break:break-all;}}\
+                code{{color:#f43f5e;font-size:13px;}}button{{margin-top:18px;padding:8px 16px;border-radius:8px;border:none;\
+                background:#6366f1;color:#fff;cursor:pointer;font-size:13px;font-weight:500;}}</style></head>\
+                <body><div class='card'><h1>This site can&apos;t be reached</h1>\
+                <p>{escaped_url}</p><p><code>{escaped_err}</code></p>\
+                <button onclick='location.reload()'>Retry</button></div></body></html>"
+            );
+            let encoded = percent_encode_data_uri(&html);
+            let uri = CefString::from(format!("data:text/html;charset=utf-8,{encoded}").as_str());
+            frame.load_url(Some(&uri));
+        }
+    }
+}
+
+wrap_life_span_handler! {
+    struct WebTabLifeSpanHandler {
+        controller: Arc<Mutex<BrowserController>>,
+        tab_id: String,
+    }
+
+    impl LifeSpanHandler {
+        fn on_after_created(&self, browser: Option<&mut Browser>) {
+            if let Some(browser) = browser {
+                BrowserController::on_tab_browser_created(
+                    &self.controller,
+                    &self.tab_id,
+                    browser.clone(),
+                );
+            }
+        }
+
+        fn on_before_popup(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _popup_id: ::std::os::raw::c_int,
+            target_url: Option<&CefString>,
+            _target_frame_name: Option<&CefString>,
+            target_disposition: WindowOpenDisposition,
+            _user_gesture: ::std::os::raw::c_int,
+            popup_features: Option<&PopupFeatures>,
+            _window_info: Option<&mut WindowInfo>,
+            client: Option<&mut Option<Client>>,
+            _settings: Option<&mut BrowserSettings>,
+            _extra_info: Option<&mut Option<DictionaryValue>>,
+            no_javascript_access: Option<&mut ::std::os::raw::c_int>,
+        ) -> ::std::os::raw::c_int {
+            let url = target_url.map(|u| u.to_string()).unwrap_or_default();
+
+            let wants_popup_window = target_disposition == WindowOpenDisposition::NEW_POPUP
+                || popup_features.is_some_and(|pf| {
+                    pf.is_popup != 0 || pf.width_set != 0 || pf.height_set != 0
+                });
+            let is_auth_flow = is_oauth_or_auth_url(&url);
+            let js_access_allowed = no_javascript_access.as_deref().copied().unwrap_or(0) == 0;
+
+            // Preserve real linked popup windows (with window.opener intact!) for OAuth,
+            // Google Sign-In (GSI), SSO, checkout popups, and explicit JS window.open popups.
+            if wants_popup_window || (js_access_allowed && is_auth_flow) {
+                if let Some(client_slot) = client {
+                    *client_slot = Some(PopupBrowserClient::new());
+                }
+                return 0;
+            }
+
+            // Convert regular target="_blank" navigation links into Rowser tabs in the same folder.
+            if !url.is_empty() {
+                BrowserController::post_open_popup_as_tab(
+                    &self.controller,
+                    self.tab_id.clone(),
+                    url,
+                );
+                return 1;
+            }
+            0
+        }
+
+        fn on_before_close(&self, browser: Option<&mut Browser>) {
+            if let Some(browser) = browser {
+                BrowserController::on_browser_before_close(&self.controller, browser.identifier());
+            }
+        }
+    }
+}
+
+wrap_keyboard_handler! {
+    struct RowserKeyboardHandler {
+        controller: Arc<Mutex<BrowserController>>,
+    }
+
+    impl KeyboardHandler {
+        #[cfg(target_os = "linux")]
+        fn on_pre_key_event(
+            &self,
+            _browser: Option<&mut Browser>,
+            event: Option<&KeyEvent>,
+            _os_event: Option<&mut sys::XEvent>,
+            _is_keyboard_shortcut: Option<&mut ::std::os::raw::c_int>,
+        ) -> ::std::os::raw::c_int {
+            if handle_global_shortcut(&self.controller, event) {
+                1
+            } else {
+                0
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        fn on_pre_key_event(
+            &self,
+            _browser: Option<&mut Browser>,
+            event: Option<&KeyEvent>,
+            _os_event: *mut u8,
+            _is_keyboard_shortcut: Option<&mut ::std::os::raw::c_int>,
+        ) -> ::std::os::raw::c_int {
+            if handle_global_shortcut(&self.controller, event) {
+                1
+            } else {
+                0
+            }
+        }
+    }
+}
+
+// Clean isolated client for real popup windows (Google OAuth / SSO / DevTools)
+// so popup navigations and closes never overwrite the parent tab's state.
+wrap_client! {
+    pub struct PopupBrowserClient;
+
+    impl Client {}
+}
+
+fn is_oauth_or_auth_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    const PATTERNS: &[&str] = &[
+        "accounts.google.com",
+        "/gsi/",
+        "/oauth",
+        "oauth2",
+        "login.microsoftonline.com",
+        "appleid.apple.com",
+        "github.com/login",
+        "auth0.com",
+        "okta.com",
+        "clerk.",
+        "/__/auth/",
+        "/auth/v1/",
+        "checkout.stripe.com",
+        "paypal.com/checkout",
+    ];
+    PATTERNS.iter().any(|p| lower.contains(p))
+}
+
+fn html_escape(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn percent_encode_data_uri(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 64);
+    for b in input.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => {
+                out.push('%');
+                const HEX: &[u8; 16] = b"0123456789ABCDEF";
+                out.push(HEX[(b >> 4) as usize] as char);
+                out.push(HEX[(b & 0x0F) as usize] as char);
+            }
+        }
+    }
+    out
+}

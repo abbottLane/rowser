@@ -1,0 +1,22 @@
+[package]
+name = "rowser"
+version = "0.1.0"
+edition = "2024"
+description = "A Chromium-based desktop browser built in Rust with persistent left-side tab folders"
+
+[dependencies]
+cef = "=156.6.0"
+cef-dll-sys = "=156.6.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+uuid = { version = "1.11", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3.15"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

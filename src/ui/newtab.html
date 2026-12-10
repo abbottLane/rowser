@@ -1,0 +1,1255 @@
+<!DOCTYPE html>
+<html lang="en" data-skin="neon-deck">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>New Tab — Rowser</title>
+  <link rel="stylesheet" href="rowser://ui/skin.css" />
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      min-height: 100vh;
+      background-color: var(--page-bg);
+      color: var(--text-primary);
+      font-family: var(--font-ui);
+      font-size: 14px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+
+    body {
+      background-image:
+        radial-gradient(ellipse 75% 42% at 50% -10%, rgba(var(--neon-primary-rgb), 0.16), transparent 68%),
+        radial-gradient(ellipse 48% 36% at 82% 8%, rgba(var(--neon-secondary-rgb), 0.11), transparent 64%),
+        linear-gradient(rgba(var(--neon-primary-rgb), 0.03) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(var(--neon-primary-rgb), 0.03) 1px, transparent 1px);
+      background-size: 100% 100%, 100% 100%, 36px 36px, 36px 36px;
+      background-attachment: fixed;
+    }
+
+    body::-webkit-scrollbar {
+      width: 6px;
+    }
+    body::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    body::-webkit-scrollbar-thumb {
+      background: rgba(var(--neon-primary-rgb), 0.22);
+      border-radius: 99px;
+    }
+
+    .page {
+      min-height: 100vh;
+      max-width: 1000px;
+      margin: 0 auto;
+      padding: 40px 28px 28px;
+      display: flex;
+      flex-direction: column;
+      gap: 30px;
+    }
+
+    /* Winamp-Cyberpunk Command Console Header */
+    .console-hero {
+      border-radius: 8px;
+      border: 1px solid var(--border-subtle);
+      box-shadow:
+        inset 0 1px 0 var(--bevel-light),
+        0 18px 46px rgba(0, 0, 0, 0.55),
+        0 0 28px rgba(var(--neon-primary-rgb), 0.08);
+      padding: 16px 20px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      clip-path: polygon(
+        12px 0, 100% 0, 100% calc(100% - 12px),
+        calc(100% - 12px) 100%, 0 100%, 0 12px
+      );
+    }
+
+    .console-topstrip {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .console-brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      color: var(--neon-primary);
+      text-shadow: var(--lcd-glow);
+      flex-shrink: 0;
+    }
+
+    .console-settings-btn {
+      height: 24px;
+      padding: 0 9px;
+      border-radius: 4px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--text-secondary);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .console-settings-btn:hover {
+      color: var(--neon-primary);
+    }
+
+    .console-settings-btn svg {
+      width: 12px;
+      height: 12px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 1.9;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    .hero-deck-row {
+      display: flex;
+      align-items: stretch;
+      gap: 14px;
+    }
+
+    .lcd-main {
+      flex: 1;
+      border-radius: 5px;
+      padding: 12px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .lcd-readout {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+      position: relative;
+      z-index: 2;
+    }
+
+    .lcd-kicker {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--lcd-dim);
+    }
+
+    .lcd-clock {
+      font-family: var(--font-mono);
+      font-size: 26px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: var(--lcd-text);
+      text-shadow: var(--lcd-glow);
+      line-height: 1.05;
+    }
+
+    .lcd-stats {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--lcd-dim);
+      letter-spacing: 0.06em;
+    }
+
+    .eq-canvas-wrap {
+      width: 210px;
+      height: 54px;
+      position: relative;
+      z-index: 2;
+      flex-shrink: 0;
+      cursor: pointer;
+    }
+
+    #hero-eq {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    /* Command Omnibox */
+    .search-form {
+      position: relative;
+      display: flex;
+      align-items: center;
+      height: 44px;
+      border-radius: 5px;
+      padding: 0 8px 0 14px;
+      gap: 10px;
+      clip-path: polygon(
+        8px 0, 100% 0, 100% calc(100% - 8px),
+        calc(100% - 8px) 100%, 0 100%, 0 8px
+      );
+      transition: border-color var(--ease-cyber), box-shadow var(--ease-cyber);
+    }
+
+    .search-form:focus-within {
+      border-color: var(--neon-primary);
+      box-shadow:
+        inset 0 2px 10px rgba(0, 0, 0, 0.9),
+        0 0 18px rgba(var(--neon-primary-rgb), 0.24);
+    }
+
+    .search-prompt {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--neon-primary);
+      text-shadow: var(--lcd-glow);
+      flex-shrink: 0;
+      position: relative;
+      z-index: 2;
+    }
+
+    .search-input {
+      flex: 1;
+      height: 100%;
+      border: none;
+      outline: none;
+      background: transparent;
+      color: var(--lcd-text);
+      font-family: var(--font-mono);
+      font-size: 13.5px;
+      caret-color: var(--neon-primary);
+      position: relative;
+      z-index: 2;
+    }
+
+    .search-input::placeholder {
+      color: var(--lcd-dim);
+    }
+
+    .search-submit {
+      height: 30px;
+      padding: 0 14px;
+      border-radius: 4px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--neon-primary);
+      cursor: pointer;
+      position: relative;
+      z-index: 2;
+    }
+
+    /* Section Header */
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+
+    .section-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--text-secondary);
+    }
+
+    .section-count {
+      padding: 1px 6px;
+      border-radius: 3px;
+      background: var(--chassis-inset);
+      border: 1px solid var(--border-subtle);
+      color: var(--neon-primary);
+      font-size: 10px;
+    }
+
+    .new-folder-btn {
+      height: 28px;
+      padding: 0 11px;
+      border-radius: 4px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      cursor: pointer;
+    }
+
+    /* Inline folder creator */
+    .quick-create {
+      display: none;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 14px;
+      padding: 10px 12px;
+      border-radius: 5px;
+      border: 1px solid var(--border-strong);
+      flex-wrap: wrap;
+    }
+
+    .quick-create.open {
+      display: flex;
+    }
+
+    .quick-create-input {
+      flex: 1;
+      min-width: 170px;
+      height: 30px;
+      padding: 0 10px;
+      border-radius: 4px;
+      border: 1px solid var(--border-subtle);
+      background: var(--chassis-inset);
+      color: var(--lcd-text);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      outline: none;
+    }
+
+    .quick-create-input:focus {
+      border-color: var(--neon-primary);
+    }
+
+    .swatch-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .swatch {
+      width: 16px;
+      height: 16px;
+      border-radius: 3px;
+      border: 2px solid transparent;
+      cursor: pointer;
+    }
+
+    .swatch.selected {
+      border-color: #ffffff;
+      box-shadow: 0 0 8px rgba(255, 255, 255, 0.7);
+    }
+
+    /* Folder Cartridges Grid */
+    .folders-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+      gap: 14px;
+    }
+
+    .folder-card {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      contain: layout style paint;
+      background: var(--card-bg);
+      border: 1px solid var(--border-subtle);
+      border-radius: 6px;
+      overflow: hidden;
+      clip-path: polygon(
+        10px 0, 100% 0, 100% calc(100% - 10px),
+        calc(100% - 10px) 100%, 0 100%, 0 10px
+      );
+      box-shadow:
+        inset 0 1px 0 var(--bevel-light),
+        0 10px 26px rgba(0, 0, 0, 0.42);
+      transition: transform var(--ease-cyber), border-color var(--ease-cyber), box-shadow var(--ease-cyber);
+    }
+
+    .folder-card:hover {
+      border-color: var(--border-strong);
+      transform: translateY(-2px);
+      box-shadow:
+        inset 0 1px 0 var(--bevel-light),
+        0 14px 32px rgba(0, 0, 0, 0.52),
+        0 0 18px rgba(var(--neon-primary-rgb), 0.12);
+    }
+
+    .folder-card-accent {
+      height: 3px;
+      width: 100%;
+    }
+
+    .folder-card-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 12px 8px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+    }
+
+    .folder-card-led {
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+
+    .folder-card-meta {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .folder-card-name {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: var(--text-primary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .folder-card-path {
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      color: var(--text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .folder-card-count {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--neon-primary);
+      padding: 1px 6px;
+      border-radius: 3px;
+      background: var(--chassis-inset);
+      border: 1px solid var(--border-subtle);
+      flex-shrink: 0;
+    }
+
+    .folder-card-add {
+      width: 24px;
+      height: 24px;
+      border-radius: 3px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .folder-card-tabs {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding: 7px 8px 10px;
+      flex: 1;
+    }
+
+    .card-tab {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      height: 30px;
+      padding: 0 8px;
+      border-radius: 4px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 12.5px;
+      text-align: left;
+      cursor: pointer;
+      width: 100%;
+      transition: background var(--ease-cyber), color var(--ease-cyber), border-color var(--ease-cyber);
+    }
+
+    .card-tab:hover {
+      background: var(--row-hover);
+      color: var(--text-primary);
+      border-color: rgba(var(--neon-primary-rgb), 0.24);
+    }
+
+    .card-tab.active {
+      background: var(--row-active);
+      color: var(--text-primary);
+      border-color: rgba(var(--neon-primary-rgb), 0.35);
+    }
+
+    .card-tab-fav {
+      width: 15px;
+      height: 15px;
+      border-radius: 3px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      background: var(--chassis-inset);
+      color: var(--neon-primary);
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 700;
+    }
+
+    .card-tab-fav img {
+      width: 15px;
+      height: 15px;
+      object-fit: cover;
+      display: block;
+    }
+
+    .card-tab-title {
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .card-tab-host {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-muted);
+      max-width: 96px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .card-empty {
+      padding: 12px 8px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+      text-align: center;
+      border: 1px dashed rgba(var(--neon-primary-rgb), 0.16);
+      border-radius: 4px;
+    }
+
+    .card-more {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-muted);
+      padding: 4px 8px 0;
+    }
+
+    /* Cyber Keycap Footer */
+    .shortcuts-footer {
+      margin-top: auto;
+      padding-top: 16px;
+      border-top: 1px solid var(--border-subtle);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+    }
+
+    .shortcut-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 9px;
+      border-radius: 4px;
+      background: var(--chassis-inset-2);
+      border: 1px solid var(--border-subtle);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-secondary);
+    }
+
+    .shortcut-pill kbd {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--neon-primary);
+      padding: 1px 5px;
+      border-radius: 3px;
+      background: rgba(var(--neon-primary-rgb), 0.10);
+      border: 1px solid rgba(var(--neon-primary-rgb), 0.25);
+    }
+
+    @media (max-width: 680px) {
+      .page { padding: 18px 14px 20px; gap: 18px; }
+      .hero-deck-row { flex-direction: column; }
+      .lcd-main { flex-direction: column; align-items: stretch; gap: 10px; }
+      .eq-canvas-wrap { width: 100%; height: 38px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <section class="console-hero cyber-chassis">
+      <div class="console-topstrip">
+        <span class="cyber-led"></span>
+        <span class="console-brand">ROWSER // DECK 2.099</span>
+        <span class="winamp-grip"></span>
+        <button type="button" class="console-settings-btn cyber-btn" id="btn-open-settings" title="Open Settings (Ctrl+,)">
+          <svg viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+          <span>SETTINGS</span>
+        </button>
+      </div>
+
+      <div class="hero-deck-row">
+        <div class="lcd-main cyber-lcd">
+          <div class="lcd-readout">
+            <span class="lcd-kicker" id="lcd-kicker">CHROMIUM RUST ENGINE // PERSISTENT TAB DECK</span>
+            <div class="lcd-clock" id="lcd-clock">00:00:00</div>
+            <div class="lcd-stats" id="lcd-stats">FOLDERS 00 // CHANNELS 00 // SYNC OK</div>
+          </div>
+          <div class="eq-canvas-wrap" id="eq-wrap" title="Click to toggle visualizer mode">
+            <canvas id="hero-eq"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <form class="search-form cyber-lcd" id="search-form">
+        <span class="search-prompt">&gt;_</span>
+        <input
+          type="text"
+          id="search-input"
+          class="search-input"
+          placeholder="ENTER URL OR SEARCH..."
+          autocomplete="off"
+          spellcheck="false"
+          autofocus
+        />
+        <button type="submit" class="search-submit cyber-btn">LAUNCH</button>
+      </form>
+    </section>
+
+    <section>
+      <div class="section-head">
+        <div class="section-title">
+          <span>PERSISTENT FOLDER BAY</span>
+          <span class="section-count" id="folders-count">0</span>
+        </div>
+        <button type="button" class="new-folder-btn cyber-btn" id="btn-quick-folder">
+          <span>+ NEW FOLDER</span>
+        </button>
+      </div>
+
+      <div class="quick-create cyber-chassis" id="quick-create">
+        <input
+          type="text"
+          id="quick-folder-input"
+          class="quick-create-input"
+          placeholder="FOLDER NAME..."
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <div class="swatch-row" id="quick-swatches"></div>
+        <button type="button" class="new-folder-btn cyber-btn" id="btn-quick-save">CREATE</button>
+        <button type="button" class="new-folder-btn cyber-btn" id="btn-quick-cancel">ESC</button>
+      </div>
+
+      <div class="folders-grid" id="folders-grid"></div>
+    </section>
+
+    <footer class="shortcuts-footer">
+      <span class="shortcut-pill"><kbd>Ctrl+T</kbd> New Tab</span>
+      <span class="shortcut-pill"><kbd>Ctrl+W</kbd> Close</span>
+      <span class="shortcut-pill"><kbd>Ctrl+L</kbd> Omnibox</span>
+      <span class="shortcut-pill"><kbd>Ctrl+B</kbd> Sidebar</span>
+      <span class="shortcut-pill"><kbd>Ctrl+Shift+F</kbd> New Folder</span>
+      <span class="shortcut-pill"><kbd>Ctrl+Shift+P</kbd> Window-in-Window</span>
+      <span class="shortcut-pill"><kbd>Ctrl+,</kbd> Settings</span>
+      <span class="shortcut-pill"><kbd>Ctrl+Shift+T</kbd> Reopen</span>
+      <span class="shortcut-pill"><kbd>F12</kbd> DevTools</span>
+    </footer>
+  </main>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const SKINS = [
+        { id: "neon-deck", label: "NEON DECK", colors: ["#00f0ff", "#ff2a85"] },
+        { id: "winamp-2099", label: "WINAMP 2099", colors: ["#39ff14", "#ffb800"] },
+        { id: "arasaka-gold", label: "KURO GOLD", colors: ["#ffbe0b", "#ff2e4c"] },
+        { id: "ghost-shell", label: "GHOST MATRIX", colors: ["#2ef2c6", "#b266ff"] }
+      ];
+
+      const PALETTE = [
+        "#00f0ff", "#ff2a85", "#39ff14", "#ffbe0b",
+        "#b266ff", "#2ef2c6", "#f43f5e", "#6366f1"
+      ];
+
+      const pendingCommands = [];
+      let receivedSync = false;
+      let retryTimer = null;
+      let selectedColor = PALETTE[0];
+      let eqMode = 0; // 0 = bars, 1 = wave
+
+      let state = {
+        folders: [],
+        tabs: [],
+        runtime: {},
+        active_tab_id: null,
+        sidebar_collapsed: false,
+        sidebar_width: 286,
+        can_reopen_closed: false,
+        save_status: "saved",
+        skin: "neon-deck"
+      };
+
+      const elSearchForm = document.getElementById("search-form");
+      const elSearchInput = document.getElementById("search-input");
+      const elFoldersGrid = document.getElementById("folders-grid");
+      const elFoldersCount = document.getElementById("folders-count");
+      const elBtnQuickFolder = document.getElementById("btn-quick-folder");
+      const elQuickCreate = document.getElementById("quick-create");
+      const elQuickInput = document.getElementById("quick-folder-input");
+      const elQuickSwatches = document.getElementById("quick-swatches");
+      const elBtnQuickSave = document.getElementById("btn-quick-save");
+      const elBtnQuickCancel = document.getElementById("btn-quick-cancel");
+      const elBtnOpenSettings = document.getElementById("btn-open-settings");
+      const elLcdKicker = document.getElementById("lcd-kicker");
+      const elLcdClock = document.getElementById("lcd-clock");
+      const elLcdStats = document.getElementById("lcd-stats");
+      const elHeroEq = document.getElementById("hero-eq");
+      const elEqWrap = document.getElementById("eq-wrap");
+
+      function escapeHtml(str) {
+        if (str === null || str === undefined) return "";
+        return String(str)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function safeColor(color) {
+        if (typeof color === "string" && /^#[0-9a-fA-F]{3,8}$/.test(color.trim())) {
+          return color.trim();
+        }
+        return PALETTE[0];
+      }
+
+      function safeFaviconUrl(url) {
+        if (!url || typeof url !== "string") return "";
+        const trimmed = url.trim();
+        if (/^(https?:|data:image\/)/i.test(trimmed)) return trimmed;
+        return "";
+      }
+
+      function extractHost(url) {
+        if (!url) return "";
+        if (url.startsWith("rowser://")) return "rowser";
+        try {
+          return new URL(url).hostname.replace(/^www\./, "");
+        } catch (_) {
+          return "";
+        }
+      }
+
+      function monogramFor(tab) {
+        const host = extractHost(tab.url);
+        const src = (host || tab.title || "R").replace(/[^a-zA-Z0-9]/g, "");
+        return (src[0] || "R").toUpperCase();
+      }
+
+      function flushQueue() {
+        if (typeof window.__rowserSend !== "function") return false;
+        while (pendingCommands.length > 0) {
+          const cmd = pendingCommands.shift();
+          try {
+            window.__rowserSend(JSON.stringify(cmd));
+          } catch (_) {}
+        }
+        return true;
+      }
+
+      function sendCmd(cmd) {
+        if (typeof window.__rowserSend === "function") {
+          flushQueue();
+          try {
+            window.__rowserSend(JSON.stringify(cmd));
+            return;
+          } catch (_) {}
+        }
+        pendingCommands.push(cmd);
+      }
+
+      function applySkin(skinId) {
+        const meta = SKINS.find((s) => s.id === skinId) || SKINS[0];
+        document.documentElement.setAttribute("data-skin", meta.id);
+        eqC1 = meta.colors[0];
+        eqC2 = meta.colors[1];
+        eqGradDirty = true;
+      }
+
+      function folderBreadcrumb(folder, byId) {
+        const parts = [];
+        let cur = folder.parent_id ? byId.get(folder.parent_id) : null;
+        let guard = 0;
+        while (cur && guard < 12) {
+          parts.unshift(cur.name);
+          cur = cur.parent_id ? byId.get(cur.parent_id) : null;
+          guard++;
+        }
+        return parts.join(" / ");
+      }
+
+      function orderedFolders() {
+        const byParent = new Map();
+        const ids = new Set(state.folders.map((f) => f.id));
+        for (const f of state.folders) {
+          const pid = f.parent_id && ids.has(f.parent_id) ? f.parent_id : null;
+          if (!byParent.has(pid)) byParent.set(pid, []);
+          byParent.get(pid).push(f);
+        }
+        for (const list of byParent.values()) {
+          list.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+        }
+        const out = [];
+        const visited = new Set();
+        function walk(pid) {
+          for (const f of byParent.get(pid) || []) {
+            if (visited.has(f.id)) continue;
+            visited.add(f.id);
+            out.push(f);
+            walk(f.id);
+          }
+        }
+        walk(null);
+        return out;
+      }
+
+      function renderTabBtn(tab) {
+        const isActive = tab.id === state.active_tab_id;
+        const fav = safeFaviconUrl(tab.favicon_url);
+        const host = extractHost(tab.url);
+        const mono = escapeHtml(monogramFor(tab));
+        const favHtml = fav
+          ? '<img src="' + escapeHtml(fav) + '" alt="" data-mono="' + mono + '" />'
+          : mono;
+
+        return (
+          '<button type="button" class="card-tab' + (isActive ? " active" : "") + '" data-tab-id="' + escapeHtml(tab.id) + '" title="' + escapeHtml(tab.url || tab.title) + '">' +
+            '<span class="card-tab-fav">' + favHtml + '</span>' +
+            '<span class="card-tab-title">' + escapeHtml(tab.title || host || "New Tab") + '</span>' +
+            (host ? '<span class="card-tab-host">' + escapeHtml(host) + '</span>' : "") +
+          '</button>'
+        );
+      }
+
+      function render() {
+        applySkin(state.skin);
+
+        const folders = orderedFolders();
+        const byId = new Map(folders.map((f) => [f.id, f]));
+        const folderIds = new Set(folders.map((f) => f.id));
+
+        const tabsByFolder = new Map();
+        const unfiled = [];
+        for (const tab of state.tabs) {
+          const fid = tab.folder_id && folderIds.has(tab.folder_id) ? tab.folder_id : null;
+          if (fid) {
+            if (!tabsByFolder.has(fid)) tabsByFolder.set(fid, []);
+            tabsByFolder.get(fid).push(tab);
+          } else if (tab.url && !tab.url.startsWith("rowser://")) {
+            unfiled.push(tab);
+          }
+        }
+        for (const list of tabsByFolder.values()) {
+          list.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+        }
+        unfiled.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+
+        const pad2 = (n) => String(n).padStart(2, "0");
+        elLcdStats.textContent =
+          "FOLDERS " + pad2(folders.length) +
+          " // CHANNELS " + pad2(state.tabs.length) +
+          " // SYNC " + (state.save_status === "error" ? "ERR" : "OK");
+        elFoldersCount.textContent = String(folders.length);
+
+        const cards = folders.map((f) => {
+          const color = safeColor(f.color);
+          const tabs = tabsByFolder.get(f.id) || [];
+          const path = folderBreadcrumb(f, byId);
+          const visible = tabs.slice(0, 6);
+          const extra = tabs.length - visible.length;
+
+          return (
+            '<article class="folder-card">' +
+              '<div class="folder-card-accent" style="background:' + color + ';box-shadow:0 0 12px ' + color + '"></div>' +
+              '<div class="folder-card-head">' +
+                '<span class="folder-card-led" style="background:' + color + ';box-shadow:0 0 8px ' + color + '"></span>' +
+                '<div class="folder-card-meta">' +
+                  '<div class="folder-card-name">' + escapeHtml(f.name) + '</div>' +
+                  (path ? '<div class="folder-card-path">' + escapeHtml(path) + '</div>' : "") +
+                '</div>' +
+                '<span class="folder-card-count">' + pad2(tabs.length) + '</span>' +
+                '<button type="button" class="folder-card-add cyber-btn" data-new-tab-folder="' + escapeHtml(f.id) + '" title="New tab in ' + escapeHtml(f.name) + '">+</button>' +
+              '</div>' +
+              '<div class="folder-card-tabs">' +
+                (visible.length > 0
+                  ? visible.map(renderTabBtn).join("")
+                  : '<div class="card-empty">DROP TABS HERE OR PRESS +</div>') +
+                (extra > 0 ? '<div class="card-more">+ ' + extra + ' MORE CHANNELS</div>' : "") +
+              '</div>' +
+            '</article>'
+          );
+        });
+
+        if (unfiled.length > 0) {
+          const visible = unfiled.slice(0, 6);
+          const extra = unfiled.length - visible.length;
+          cards.push(
+            '<article class="folder-card">' +
+              '<div class="folder-card-accent" style="background:var(--neon-secondary)"></div>' +
+              '<div class="folder-card-head">' +
+                '<span class="folder-card-led" style="background:var(--neon-secondary)"></span>' +
+                '<div class="folder-card-meta">' +
+                  '<div class="folder-card-name">UNFILED CHANNELS</div>' +
+                '</div>' +
+                '<span class="folder-card-count">' + pad2(unfiled.length) + '</span>' +
+                '<button type="button" class="folder-card-add cyber-btn" data-new-tab-folder="" title="New unfiled tab">+</button>' +
+              '</div>' +
+              '<div class="folder-card-tabs">' +
+                visible.map(renderTabBtn).join("") +
+                (extra > 0 ? '<div class="card-more">+ ' + extra + ' MORE</div>' : "") +
+              '</div>' +
+            '</article>'
+          );
+        }
+
+        elFoldersGrid.innerHTML = cards.join("");
+        elFoldersGrid.querySelectorAll("img[data-mono]").forEach((img) => {
+          img.addEventListener("error", () => {
+            const p = img.parentElement;
+            if (p) p.textContent = img.dataset.mono || "R";
+          }, { once: true });
+        });
+      }
+
+      function renderSwatches() {
+        elQuickSwatches.innerHTML = PALETTE.map((c) => (
+          '<button type="button" class="swatch' + (c === selectedColor ? " selected" : "") + '" data-color="' + c + '" style="background:' + c + '"></button>'
+        )).join("");
+      }
+
+      function openQuickCreate() {
+        selectedColor = PALETTE[Math.floor(Math.random() * PALETTE.length)];
+        renderSwatches();
+        elQuickInput.value = "";
+        elQuickCreate.classList.add("open");
+        requestAnimationFrame(() => elQuickInput.focus());
+      }
+
+      function closeQuickCreate() {
+        elQuickCreate.classList.remove("open");
+      }
+
+      function submitQuickCreate() {
+        const name = elQuickInput.value.trim();
+        if (!name) {
+          elQuickInput.focus();
+          return;
+        }
+        sendCmd({ type: "create_folder", name, color: selectedColor, parent_id: null });
+        closeQuickCreate();
+      }
+
+      elSearchForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const val = elSearchInput.value.trim();
+        if (!val) return;
+        sendCmd({ type: "navigate", tab_id: null, input: val });
+      });
+
+      elBtnOpenSettings.addEventListener("click", () => {
+        sendCmd({ type: "open_settings" });
+      });
+
+      elBtnQuickFolder.addEventListener("click", openQuickCreate);
+      elBtnQuickCancel.addEventListener("click", closeQuickCreate);
+      elBtnQuickSave.addEventListener("click", submitQuickCreate);
+      elQuickInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") { e.preventDefault(); submitQuickCreate(); }
+        else if (e.key === "Escape") { e.preventDefault(); closeQuickCreate(); }
+      });
+      elQuickSwatches.addEventListener("click", (e) => {
+        const sw = e.target.closest(".swatch");
+        if (!sw) return;
+        selectedColor = sw.dataset.color || PALETTE[0];
+        renderSwatches();
+      });
+
+      elFoldersGrid.addEventListener("click", (e) => {
+        const addBtn = e.target.closest("[data-new-tab-folder]");
+        if (addBtn) {
+          const fid = addBtn.dataset.newTabFolder;
+          sendCmd({ type: "create_tab", url: null, folder_id: fid || null, activate: true });
+          return;
+        }
+        const tabBtn = e.target.closest("[data-tab-id]");
+        if (tabBtn) {
+          sendCmd({ type: "activate_tab", tab_id: tabBtn.dataset.tabId });
+        }
+      });
+
+      elEqWrap.addEventListener("click", () => { eqMode = (eqMode + 1) % 2; });
+
+      // Live digital clock + smooth Winamp-Cyberpunk spectrum canvas
+      function updateClock() {
+        const now = new Date();
+        const hh = String(now.getHours()).padStart(2, "0");
+        const mm = String(now.getMinutes()).padStart(2, "0");
+        const ss = String(now.getSeconds()).padStart(2, "0");
+        elLcdClock.textContent = hh + ":" + mm + ":" + ss;
+      }
+
+      const BARS = 22;
+      const levels = new Float32Array(BARS);
+      const peaks = new Float32Array(BARS);
+      const liveAudio = {
+        active: false,
+        bands: new Float32Array(24),
+        wave: new Float32Array(32),
+        smoothWave: new Float32Array(32),
+        source: "",
+        track: ""
+      };
+
+      window.__rowserAudio = (bands, wave, active, source, track) => {
+        const isActive = Boolean(active);
+        const nextSource = typeof source === "string" ? source : "";
+        const nextTrack = typeof track === "string" ? track : "";
+        const metaChanged =
+          liveAudio.active !== isActive ||
+          liveAudio.source !== nextSource ||
+          liveAudio.track !== nextTrack;
+        liveAudio.active = isActive;
+        liveAudio.source = nextSource;
+        liveAudio.track = nextTrack;
+
+        if (Array.isArray(bands)) {
+          const n = Math.min(bands.length, liveAudio.bands.length);
+          for (let i = 0; i < n; i++) liveAudio.bands[i] = bands[i] / 255;
+        }
+        if (Array.isArray(wave)) {
+          const n = Math.min(wave.length, liveAudio.wave.length);
+          for (let i = 0; i < n; i++) liveAudio.wave[i] = wave[i] / 127;
+        }
+        if (metaChanged && elLcdKicker) {
+          if (liveAudio.active) {
+            const label = liveAudio.source || "LIVE AUDIO";
+            elLcdKicker.textContent = liveAudio.track
+              ? "\u266A " + label + " // " + liveAudio.track
+              : "\u266A LIVE AUDIO SPECTRUM // " + label;
+          } else {
+            elLcdKicker.textContent = "CHROMIUM RUST ENGINE // PERSISTENT TAB DECK";
+          }
+        }
+      };
+      let phase = 0;
+      let eqC1 = "#00f0ff";
+      let eqC2 = "#ff2a85";
+      let eqGrad = null;
+      let eqGradDirty = true;
+      let eqWidth = 0;
+      let eqHeight = 0;
+      let eqDpr = window.devicePixelRatio || 1;
+      let eqRafId = null;
+      const eqCtx = elHeroEq.getContext("2d", { alpha: true, desynchronized: true });
+
+      function resizeHeroEq() {
+        eqDpr = window.devicePixelRatio || 1;
+        const rect = elHeroEq.getBoundingClientRect();
+        const w = Math.max(10, Math.floor(rect.width * eqDpr));
+        const h = Math.max(10, Math.floor(rect.height * eqDpr));
+        if (w !== eqWidth || h !== eqHeight) {
+          eqWidth = w;
+          eqHeight = h;
+          elHeroEq.width = w;
+          elHeroEq.height = h;
+          eqGradDirty = true;
+        }
+      }
+
+      if (typeof ResizeObserver !== "undefined") {
+        new ResizeObserver(resizeHeroEq).observe(elHeroEq);
+      }
+
+      function animateEq() {
+        eqRafId = null;
+        if (document.hidden) return;
+        if (!eqWidth || !eqHeight) resizeHeroEq();
+        const w = eqWidth;
+        const h = eqHeight;
+        const dpr = eqDpr;
+
+        if (eqGradDirty) {
+          eqGrad = eqCtx.createLinearGradient(0, h, 0, 0);
+          eqGrad.addColorStop(0, eqC1);
+          eqGrad.addColorStop(0.75, eqC1);
+          eqGrad.addColorStop(1, eqC2);
+          eqGradDirty = false;
+        }
+
+        eqCtx.clearRect(0, 0, w, h);
+
+        const anyLoading = Object.values(state.runtime || {}).some((r) => r && r.is_loading);
+        phase += anyLoading ? 0.12 : 0.03;
+
+        if (eqMode === 0) {
+          const gap = 2 * dpr;
+          const bw = (w - gap * (BARS - 1)) / BARS;
+          const usableH = h - 4 * dpr;
+
+          eqCtx.fillStyle = eqGrad;
+          for (let i = 0; i < BARS; i++) {
+            let target;
+            if (liveAudio.active) {
+              const fIdx = (i / (BARS - 1)) * (liveAudio.bands.length - 1);
+              const lo = Math.floor(fIdx);
+              const hi = Math.min(liveAudio.bands.length - 1, lo + 1);
+              const frac = fIdx - lo;
+              const sample = liveAudio.bands[lo] * (1 - frac) + liveAudio.bands[hi] * frac;
+              target = Math.max(0.05, Math.min(0.98, sample));
+              const alpha = target > levels[i] ? 0.55 : 0.24;
+              levels[i] += (target - levels[i]) * alpha;
+            } else {
+              const energy = anyLoading ? 0.72 : 0.14;
+              const wave =
+                0.35 +
+                0.30 * Math.sin(phase * 1.2 + i * 0.48) +
+                0.18 * Math.cos(phase * 0.8 - i * 0.31);
+              target = Math.max(0.04, Math.min(0.92, wave * energy));
+              levels[i] += (target - levels[i]) * 0.16;
+            }
+            if (levels[i] > peaks[i]) peaks[i] = levels[i];
+            else peaks[i] = Math.max(levels[i], peaks[i] - (liveAudio.active ? 0.014 : 0.02));
+
+            const barH = levels[i] * usableH;
+            eqCtx.fillRect(i * (bw + gap), h - barH, bw, barH);
+          }
+
+          eqCtx.fillStyle = eqC2;
+          for (let i = 0; i < BARS; i++) {
+            const peakY = h - peaks[i] * usableH - 2 * dpr;
+            eqCtx.fillRect(i * (bw + gap), Math.max(0, peakY), bw, 2 * dpr);
+          }
+        } else {
+          eqCtx.beginPath();
+          if (liveAudio.active) {
+            const n = liveAudio.wave.length;
+            const amp = h * 0.44;
+            for (let i = 0; i < n; i++) {
+              liveAudio.smoothWave[i] += (liveAudio.wave[i] - liveAudio.smoothWave[i]) * 0.45;
+              const x = (i / (n - 1)) * w;
+              const y = h * 0.5 - liveAudio.smoothWave[i] * amp;
+              if (i === 0) eqCtx.moveTo(x, y);
+              else eqCtx.lineTo(x, y);
+            }
+          } else {
+            const step = 3 * dpr;
+            const amp = (anyLoading ? 0.28 : 0.08) * h;
+            for (let x = 0; x <= w; x += step) {
+              const t = (x / w) * Math.PI * 4;
+              const y = h * 0.5 + Math.sin(t + phase * 1.6) * amp * Math.cos(t * 0.35 - phase * 0.7);
+              if (x === 0) eqCtx.moveTo(x, y);
+              else eqCtx.lineTo(x, y);
+            }
+          }
+          eqCtx.strokeStyle = eqC1;
+          eqCtx.lineWidth = 2 * dpr;
+          eqCtx.stroke();
+        }
+
+        eqRafId = requestAnimationFrame(animateEq);
+      }
+
+      function ensureHeroEqLoop() {
+        if (!document.hidden && eqRafId === null) {
+          eqRafId = requestAnimationFrame(animateEq);
+        }
+      }
+
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) {
+          resizeHeroEq();
+          ensureHeroEqLoop();
+        }
+      });
+
+      window.__rowserSync = (snapshot) => {
+        if (!snapshot || typeof snapshot !== "object") return;
+        receivedSync = true;
+        if (retryTimer) {
+          clearInterval(retryTimer);
+          retryTimer = null;
+        }
+        state = {
+          folders: Array.isArray(snapshot.folders) ? snapshot.folders : [],
+          tabs: Array.isArray(snapshot.tabs) ? snapshot.tabs : [],
+          runtime: snapshot.runtime && typeof snapshot.runtime === "object" ? snapshot.runtime : {},
+          active_tab_id: snapshot.active_tab_id || null,
+          sidebar_collapsed: Boolean(snapshot.sidebar_collapsed),
+          sidebar_width: typeof snapshot.sidebar_width === "number" ? snapshot.sidebar_width : 286,
+          can_reopen_closed: Boolean(snapshot.can_reopen_closed),
+          save_status: snapshot.save_status || "saved",
+          skin: snapshot.skin || "neon-deck"
+        };
+        render();
+      };
+
+      function bootstrap() {
+        updateClock();
+        setInterval(updateClock, 1000);
+        render();
+        resizeHeroEq();
+        ensureHeroEqLoop();
+        requestAnimationFrame(() => elSearchInput.focus());
+
+        let attempts = 0;
+        const tryRequest = () => {
+          flushQueue();
+          if (receivedSync || attempts > 20) {
+            if (retryTimer) {
+              clearInterval(retryTimer);
+              retryTimer = null;
+            }
+            return;
+          }
+          attempts += 1;
+          sendCmd({ type: "request_state" });
+        };
+        tryRequest();
+        retryTimer = setInterval(tryRequest, 150);
+      }
+
+      if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", bootstrap);
+      } else {
+        bootstrap();
+      }
+    })();
+  </script>
+</body>
+</html>

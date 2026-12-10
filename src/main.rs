@@ -1,0 +1,163 @@
+mod audio;
+mod cef_app;
+mod model;
+mod ui;
+
+use cef::*;
+use std::net::TcpListener;
+use std::path::PathBuf;
+
+use crate::cef_app::RowserApp;
+use crate::cef_app::controller::BrowserController;
+use crate::model::persistence::WorkspacePersistence;
+
+struct CliOptions {
+    data_dir: Option<PathBuf>,
+    initial_url: Option<String>,
+    show_help: bool,
+}
+
+fn parse_cli_options() -> CliOptions {
+    let mut opts = CliOptions {
+        data_dir: None,
+        initial_url: None,
+        show_help: false,
+    };
+    let mut iter = std::env::args().skip(1).peekable();
+    while let Some(arg) = iter.next() {
+        if arg == "--help" || arg == "-h" {
+            opts.show_help = true;
+        } else if let Some(val) = arg.strip_prefix("--data-dir=") {
+            if !val.is_empty() {
+                opts.data_dir = Some(PathBuf::from(val));
+            }
+        } else if arg == "--data-dir" {
+            if let Some(val) = iter.next() {
+                opts.data_dir = Some(PathBuf::from(val));
+            }
+        } else if let Some(val) = arg.strip_prefix("--url=") {
+            if !val.is_empty() {
+                opts.initial_url = Some(val.to_string());
+            }
+        } else if arg == "--url" {
+            if let Some(val) = iter.next() {
+                opts.initial_url = Some(val);
+            }
+        } else if !arg.starts_with('-') && opts.initial_url.is_none() {
+            opts.initial_url = Some(arg);
+        }
+    }
+    opts
+}
+
+fn print_help() {
+    println!(
+        "Rowser — Chromium-based browser in Rust with persistent left-side tab folders\n\n\
+         USAGE:\n  rowser [OPTIONS] [URL]\n\n\
+         OPTIONS:\n  --data-dir <PATH>   Override workspace & Chromium profile storage directory\n  \
+         --url <URL>         Open URL in a new active tab on launch\n  \
+         -h, --help          Show this help message\n\n\
+         KEYBOARD SHORTCUTS:\n  \
+         Ctrl+T              New tab\n  \
+         Ctrl+W              Close active tab\n  \
+         Ctrl+Shift+T        Reopen last closed tab\n  \
+         Ctrl+L              Focus address bar\n  \
+         Ctrl+B              Toggle left sidebar\n  \
+         Ctrl+Shift+F        New folder in sidebar\n  \
+         Ctrl+Shift+P        Toggle Window-in-Window Mini Deck\n  \
+         Ctrl+,              Open Settings (skins, PiP, search engine)\n  \
+         Ctrl+R / F5         Reload active tab\n  \
+         Alt+Left / Right    Back / Forward\n  \
+         Ctrl+Tab            Next tab\n  \
+         Ctrl+Shift+Tab      Previous tab\n  \
+         F12 / Ctrl+Shift+I  Open DevTools"
+    );
+}
+
+fn pick_loopback_devtools_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .ok()
+        .and_then(|l| l.local_addr().ok())
+        .map(|addr| addr.port())
+        .unwrap_or(9229)
+}
+
+fn main() {
+    // Handle --help cleanly before initializing CEF.
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let is_subprocess_hint = raw_args.iter().any(|a| a.starts_with("--type="));
+    if !is_subprocess_hint && raw_args.iter().any(|a| a == "--help" || a == "-h") {
+        print_help();
+        return;
+    }
+
+    // Initialize the CEF API version hash before calling any CEF functions.
+    let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
+
+    let args = cef::args::Args::new();
+    let Some(cmd_line) = args.as_cmd_line() else {
+        eprintln!("[rowser] failed to parse command-line arguments");
+        std::process::exit(1);
+    };
+
+    let type_switch = CefString::from("type");
+    let is_browser_process = cmd_line.has_switch(Some(&type_switch)) == 0;
+
+    if is_browser_process {
+        let cli = parse_cli_options();
+        if cli.show_help {
+            print_help();
+            return;
+        }
+
+        let data_dir = WorkspacePersistence::resolve_data_dir(cli.data_dir.as_deref());
+        let persistence = WorkspacePersistence::new(data_dir.clone());
+        let profile_dir = persistence.profile_dir();
+        if let Err(err) = std::fs::create_dir_all(&profile_dir) {
+            eprintln!(
+                "[rowser] warning: could not create profile directory {}: {err}",
+                profile_dir.display()
+            );
+        }
+
+        let devtools_port = pick_loopback_devtools_port();
+        let controller = BrowserController::new(persistence, cli.initial_url, devtools_port);
+        let mut app = RowserApp::new(Some(controller));
+
+        let ret = execute_process(Some(args.as_main_args()), Some(&mut app), std::ptr::null_mut());
+        if ret >= 0 {
+            std::process::exit(ret);
+        }
+
+        let root_cache_path = CefString::from(profile_dir.to_string_lossy().as_ref());
+        let cache_path = CefString::from(profile_dir.to_string_lossy().as_ref());
+        let settings = Settings {
+            no_sandbox: 1,
+            root_cache_path,
+            cache_path,
+            persist_session_cookies: 1,
+            remote_debugging_port: devtools_port as i32,
+            log_severity: LogSeverity::WARNING,
+            ..Default::default()
+        };
+
+        let ok = initialize(
+            Some(args.as_main_args()),
+            Some(&settings),
+            Some(&mut app),
+            std::ptr::null_mut(),
+        );
+        if ok != 1 {
+            eprintln!("[rowser] failed to initialize CEF");
+            std::process::exit(1);
+        }
+
+        run_message_loop();
+        shutdown();
+    } else {
+        // Subprocess (renderer, GPU, utility, zygote, etc.)
+        let mut app = RowserApp::new(None);
+        let ret = execute_process(Some(args.as_main_args()), Some(&mut app), std::ptr::null_mut());
+        std::process::exit(ret.max(0));
+    }
+}

@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="en" data-skin="neon-deck">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Rowser Mini Deck</title>
+  <link rel="stylesheet" href="rowser://ui/skin.css" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100vh;
+      overflow: hidden;
+      background: var(--chassis-bg);
+      color: var(--text-primary);
+      font-family: var(--font-mono);
+      user-select: none;
+    }
+
+    .pip-bar {
+      width: 100%;
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 6px;
+      border-bottom: 1px solid var(--border-strong);
+      box-shadow: inset 0 1px 0 var(--bevel-light);
+    }
+
+    .pip-info {
+      flex: 1;
+      min-width: 0;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      cursor: grab;
+      touch-action: none;
+    }
+
+    .pip-info.dragging {
+      cursor: grabbing;
+    }
+
+    .pip-grip {
+      width: 10px;
+      height: 10px;
+      flex-shrink: 0;
+      opacity: 0.55;
+      background-image: radial-gradient(currentColor 1px, transparent 1px);
+      background-size: 3.5px 3.5px;
+      color: var(--neon-primary);
+    }
+
+    .pip-info:hover .pip-grip,
+    .pip-info.dragging .pip-grip {
+      opacity: 1;
+    }
+
+    .pip-host {
+      font-size: 9.5px;
+      font-weight: 800;
+      letter-spacing: 0.1em;
+      color: var(--neon-primary);
+      text-shadow: var(--lcd-glow);
+      flex-shrink: 0;
+    }
+
+    .pip-title {
+      font-size: 10px;
+      color: var(--text-secondary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
+    .pip-actions {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      flex-shrink: 0;
+    }
+
+    .pip-btn {
+      height: 19px;
+      min-width: 20px;
+      padding: 0 4px;
+      border-radius: 3px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .pip-btn.active {
+      color: var(--neon-primary);
+      border-color: rgba(var(--neon-primary-rgb), 0.55);
+      box-shadow: 0 0 8px rgba(var(--neon-primary-rgb), 0.28);
+    }
+
+    .pip-btn.warn {
+      color: var(--neon-secondary);
+      border-color: rgba(var(--neon-secondary-rgb), 0.50);
+    }
+
+    .pip-btn svg {
+      width: 12px;
+      height: 12px;
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <div class="pip-bar cyber-chassis">
+    <div class="pip-info" id="pip-drag-handle" title="Drag anywhere to move · Double-click to dock back">
+      <span class="pip-grip" aria-hidden="true"></span>
+      <span class="cyber-led pulsing"></span>
+      <span class="pip-host" id="pip-host">MINI DECK</span>
+      <span class="pip-title" id="pip-title"></span>
+    </div>
+
+    <div class="pip-actions">
+      <button class="pip-btn cyber-btn" id="btn-play" title="Play / Pause Video">
+        <svg viewBox="0 0 16 16" fill="currentColor">
+          <path d="M3 3.2L8.8 8 3 12.8V3.2zM10 3.5h1.8v9H10v-9zm3 0h1.8v9H13v-9z"/>
+        </svg>
+      </button>
+      <button class="pip-btn cyber-btn" id="btn-mute" title="Mute / Unmute">
+        <svg id="icon-vol" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M2.5 6h2.8l3.4-2.8v9.6L5.3 10H2.5V6z"/>
+          <path d="M11.2 5.6a3.5 3.5 0 0 1 0 4.8"/>
+          <path d="M13 3.8a6 6 0 0 1 0 8.4"/>
+        </svg>
+        <svg id="icon-muted" style="display:none" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M2.5 6h2.8l3.4-2.8v9.6L5.3 10H2.5V6z"/>
+          <path d="M11 6l3.5 4M14.5 6L11 10"/>
+        </svg>
+      </button>
+      <button class="pip-btn cyber-btn active" id="btn-focus" title="Toggle Full-Bleed Video Focus">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M2.5 6V3.5A1 1 0 0 1 3.5 2.5H6M10 2.5h2.5a1 1 0 0 1 1 1V6M13.5 10v2.5a1 1 0 0 1-1 1H10M6 13.5H3.5a1 1 0 0 1-1-1V10"/>
+        </svg>
+      </button>
+      <button class="pip-btn cyber-btn" id="btn-size" title="Cycle Mini Window Size (S / M / L)">M</button>
+      <button class="pip-btn cyber-btn" id="btn-corner" title="Snap Mini Window Corner">&#8600;</button>
+      <button class="pip-btn cyber-btn" id="btn-dock" title="Dock Back to Tab (Ctrl+Shift+P)">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M6.5 4L2.5 8l4 4"/>
+          <path d="M2.8 8H11a2.5 2.5 0 0 1 2.5 2.5V13"/>
+        </svg>
+      </button>
+      <button class="pip-btn cyber-btn warn" id="btn-close" title="Close Mini Window &amp; Pause">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+          <path d="M4 4l8 8M12 4L4 12"/>
+        </svg>
+      </button>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const CORNERS = [
+        { id: "bottom-right", glyph: "\u2198" },
+        { id: "bottom-left", glyph: "\u2199" },
+        { id: "top-left", glyph: "\u2196" },
+        { id: "top-right", glyph: "\u2197" }
+      ];
+      const SIZES = ["sm", "md", "lg"];
+
+      const pending = [];
+      let synced = false;
+      let retryTimer = null;
+      let state = {
+        skin: "neon-deck",
+        pip: { tab_id: null, title: "", host: "VIDEO", muted: false, video_focus: true, corner: "bottom-right", size: "md" }
+      };
+
+      const elDragHandle = document.getElementById("pip-drag-handle");
+      const elHost = document.getElementById("pip-host");
+      const elTitle = document.getElementById("pip-title");
+      const elBtnPlay = document.getElementById("btn-play");
+      const elBtnMute = document.getElementById("btn-mute");
+      const elIconVol = document.getElementById("icon-vol");
+      const elIconMuted = document.getElementById("icon-muted");
+      const elBtnFocus = document.getElementById("btn-focus");
+      const elBtnSize = document.getElementById("btn-size");
+      const elBtnCorner = document.getElementById("btn-corner");
+      const elBtnDock = document.getElementById("btn-dock");
+      const elBtnClose = document.getElementById("btn-close");
+
+      function sendCmd(cmd) {
+        if (typeof window.__rowserSend === "function") {
+          while (pending.length) {
+            try { window.__rowserSend(JSON.stringify(pending.shift())); } catch (_) {}
+          }
+          try { window.__rowserSend(JSON.stringify(cmd)); return; } catch (_) {}
+        }
+        pending.push(cmd);
+      }
+
+      function render() {
+        document.documentElement.setAttribute("data-skin", state.skin || "neon-deck");
+        const pip = state.pip || {};
+        elHost.textContent = pip.host || "MINI DECK";
+        elTitle.textContent = pip.title || "";
+        elTitle.title = pip.title || "";
+
+        const muted = Boolean(pip.muted);
+        elIconVol.style.display = muted ? "none" : "block";
+        elIconMuted.style.display = muted ? "block" : "none";
+        elBtnMute.classList.toggle("warn", muted);
+
+        elBtnFocus.classList.toggle("active", pip.video_focus !== false);
+
+        const sz = (pip.size || "md").toLowerCase();
+        elBtnSize.textContent = sz === "sm" ? "S" : sz === "lg" ? "L" : "M";
+
+        const cMeta = CORNERS.find((c) => c.id === pip.corner) || CORNERS[0];
+        elBtnCorner.textContent = cMeta.glyph;
+      }
+
+      // Free-moving drag anywhere inside the browser window.
+      // Uses overlay-local clientX/clientY delta + Rust move ack so dragging works
+      // identically on Wayland (where window.screenX is always 0), X11, and macOS
+      // with zero snap-back or double-counting.
+      let dragging = false;
+      let dragPointerId = null;
+      let downClientX = 0;
+      let downClientY = 0;
+      let moveInFlight = false;
+      let moveSafetyTimer = null;
+
+      window.__rowserPipMoved = () => {
+        if (moveSafetyTimer) {
+          clearTimeout(moveSafetyTimer);
+          moveSafetyTimer = null;
+        }
+        requestAnimationFrame(() => {
+          moveInFlight = false;
+        });
+      };
+
+      elDragHandle.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        dragging = true;
+        dragPointerId = e.pointerId;
+        downClientX = e.clientX;
+        downClientY = e.clientY;
+        moveInFlight = false;
+        elDragHandle.classList.add("dragging");
+        try { elDragHandle.setPointerCapture(e.pointerId); } catch (_) {}
+        sendCmd({ type: "pip_drag_start" });
+      });
+
+      elDragHandle.addEventListener("pointermove", (e) => {
+        if (!dragging || e.pointerId !== dragPointerId || moveInFlight) return;
+        const dx = Math.round(e.clientX - downClientX);
+        const dy = Math.round(e.clientY - downClientY);
+        if (dx === 0 && dy === 0) return;
+        moveInFlight = true;
+        if (moveSafetyTimer) clearTimeout(moveSafetyTimer);
+        moveSafetyTimer = setTimeout(() => { moveInFlight = false; }, 60);
+        sendCmd({ type: "pip_drag_move", dx, dy });
+      });
+
+      function endDrag(e) {
+        if (!dragging || (e && e.pointerId !== dragPointerId)) return;
+        dragging = false;
+        moveInFlight = false;
+        if (moveSafetyTimer) {
+          clearTimeout(moveSafetyTimer);
+          moveSafetyTimer = null;
+        }
+        elDragHandle.classList.remove("dragging");
+        try {
+          if (dragPointerId !== null) elDragHandle.releasePointerCapture(dragPointerId);
+        } catch (_) {}
+        dragPointerId = null;
+      }
+
+      elDragHandle.addEventListener("pointerup", endDrag);
+      elDragHandle.addEventListener("pointercancel", endDrag);
+      elDragHandle.addEventListener("dblclick", () => {
+        sendCmd({ type: "exit_pip", activate: true });
+      });
+
+      elBtnPlay.addEventListener("click", () => sendCmd({ type: "toggle_pip_play_pause" }));
+      elBtnMute.addEventListener("click", () => sendCmd({ type: "toggle_pip_mute" }));
+      elBtnFocus.addEventListener("click", () => sendCmd({ type: "toggle_pip_video_focus" }));
+      elBtnSize.addEventListener("click", () => {
+        const cur = (state.pip && state.pip.size) || "md";
+        const next = SIZES[(SIZES.indexOf(cur) + 1) % SIZES.length];
+        sendCmd({ type: "set_pip_size", size: next });
+      });
+      elBtnCorner.addEventListener("click", () => {
+        const cur = (state.pip && state.pip.corner) || "bottom-right";
+        const idx = CORNERS.findIndex((c) => c.id === cur);
+        const next = CORNERS[(idx + 1) % CORNERS.length];
+        sendCmd({ type: "set_pip_corner", corner: next.id });
+      });
+      elBtnDock.addEventListener("click", () => sendCmd({ type: "exit_pip", activate: true }));
+      elBtnClose.addEventListener("click", () => sendCmd({ type: "exit_pip", activate: false }));
+
+      window.__rowserSync = (snapshot) => {
+        if (!snapshot || typeof snapshot !== "object") return;
+        synced = true;
+        if (retryTimer) { clearInterval(retryTimer); retryTimer = null; }
+        state = {
+          skin: snapshot.skin || "neon-deck",
+          pip: snapshot.pip || state.pip
+        };
+        render();
+      };
+
+      function bootstrap() {
+        render();
+        let tries = 0;
+        const req = () => {
+          if (synced || tries > 20) {
+            if (retryTimer) { clearInterval(retryTimer); retryTimer = null; }
+            return;
+          }
+          tries += 1;
+          sendCmd({ type: "request_state" });
+        };
+        req();
+        retryTimer = setInterval(req, 120);
+      }
+
+      if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", bootstrap);
+      else bootstrap();
+    })();
+  </script>
+</body>
+</html>
