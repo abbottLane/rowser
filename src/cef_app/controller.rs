@@ -287,7 +287,13 @@ impl BrowserController {
                 return 1;
             }
             if ctrl.is_closing {
-                return 0;
+                // We already force-closed every browser below. For browsers hosted in a CEF
+                // Views window, CEF completes that close by asking the window to close
+                // (LifeSpanHandler::DoClose defaults to false); refusing here cancelled the
+                // teardown, so the window's close button never closed Rowser. Let it close:
+                // destroying the window destroys the remaining browsers, and the last
+                // on_browser_before_close quits the message loop.
+                return 1;
             }
             ctrl.is_closing = true;
             let mut list = Vec::with_capacity(ctrl.live_tabs.len() + 3);
