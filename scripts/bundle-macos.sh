@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Package a compiled macOS Rowser binary + CEF framework into Rowser.app.
+# Usage: ./scripts/bundle-macos.sh [--debug | --release] [OUTPUT_DIR]
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+PROFILE="release"
+if [[ "${1:-}" == "--debug" ]]; then
+    PROFILE="debug"
+    shift
+elif [[ "${1:-}" == "--release" ]]; then
+    PROFILE="release"
+    shift
+fi
+
+OUT_DIR="${1:-$REPO_DIR/target/$PROFILE}"
+BIN="$REPO_DIR/target/$PROFILE/rowser"
+VERSION="${ROWSER_VERSION:-0.1.0}"
+BUNDLE_ID="io.rowser.browser"
+
+if [[ ! -x "$BIN" ]]; then
+    echo "[rowser] Binary not found at $BIN — building ($PROFILE)..."
+    if [[ "$PROFILE" == "release" ]]; then
+        (cd "$REPO_DIR" && cargo build --release)
+    else
+        (cd "$REPO_DIR" && cargo build)
+    fi
+fi
+
+# Locate Chromium Embedded Framework.framework from CEF_PATH (or default cache).
+CEF_SEARCH_ROOT="${CEF_PATH:-$HOME/Library/Caches/cef}"
+FRAMEWORK_SRC="$(find "$CEF_SEARCH_ROOT" -maxdepth 4 -type d -name "Chromium Embedded Framework.framework" | head -n1 || true)"
+if [[ -z "$FRAMEWORK_SRC" || ! -d "$FRAMEWORK_SRC" ]]; then
+    echo "[rowser] ERROR: Could not locate 'Chromium Embedded Framework.framework' under $CEF_SEARCH_ROOT" >&2
+    echo "[rowser] Set CEF_PATH to your CEF directory and retry." >&2
+    exit 1
+fi
+
+APP_NAME="Rowser"
+EXEC_NAME="Rowser"
+APP_BUNDLE="$OUT_DIR/${APP_NAME}.app"
+CONTENTS="$APP_BUNDLE/Contents"
+FRAMEWORKS="$CONTENTS/Frameworks"
+RESOURCES="$CONTENTS/Resources"
+
+rm -rf "$APP_BUNDLE"
+mkdir -p "$CONTENTS/MacOS" "$FRAMEWORKS" "$RESOURCES"
+
+cp "$BIN" "$CONTENTS/MacOS/$EXEC_NAME"
+cp -R "$FRAMEWORK_SRC" "$FRAMEWORKS/"
+
+# Generate Rowser.icns from assets/logo.png using macOS sips + iconutil if available.
+ICON_PLIST_ENTRY=""
+if command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1 && [[ -f "$REPO_DIR/assets/logo.png" ]]; then
+    ICONSET_TMP="$(mktemp -d)/Rowser.iconset"
+    mkdir -p "$ICONSET_TMP"
+    for sz in 16 32 128 256 512; do
+        sips -z "$sz" "$sz" "$REPO_DIR/assets/logo.png" --out "$ICONSET_TMP/icon_${sz}x${sz}.png" >/dev/null
+        sz2=$((sz * 2))
+        sips -z "$sz2" "$sz2" "$REPO_DIR/assets/logo.png" --out "$ICONSET_TMP/icon_${sz}x${sz}@2x.png" >/dev/null
+    done
+    iconutil -c icns "$ICONSET_TMP" -o "$RESOURCES/Rowser.icns"
+    rm -rf "$(dirname "$ICONSET_TMP")"
+    ICON_PLIST_ENTRY="    <key>CFBundleIconFile</key>
+    <string>Rowser.icns</string>"
+fi
+
+write_plist() {
+    local dst="$1"
+    local bundle_name="$2"
+    local exec_name="$3"
+    local bundle_id="$4"
+    local is_helper="$5"
+    local icon_block="$6"
+
+    local ui_element=""
+    if [[ "$is_helper" == "1" ]]; then
+        ui_element="    <key>LSUIElement</key>
+    <string>1</string>"
+    fi
+
+    cat > "$dst" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>English</string>
+    <key>CFBundleDisplayName</key>
+    <string>${bundle_name}</string>
+    <key>CFBundleExecutable</key>
+    <string>${exec_name}</string>
+${icon_block}
+    <key>CFBundleIdentifier</key>
+    <string>${bundle_id}</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>${bundle_name}</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>${VERSION}</string>
+    <key>CFBundleSignature</key>
+    <string>????</string>
+    <key>CFBundleVersion</key>
+    <string>${VERSION}</string>
+    <key>LSEnvironment</key>
+    <dict>
+        <key>MallocNanoZone</key>
+        <string>0</string>
+    </dict>
+    <key>LSFileQuarantineEnabled</key>
+    <true/>
+    <key>LSMinimumSystemVersion</key>
+    <string>11.0</string>
+${ui_element}
+    <key>NSSupportsAutomaticGraphicsSwitching</key>
+    <true/>
+    <key>NSCameraUsageDescription</key>
+    <string>Rowser</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Rowser</string>
+</dict>
+</plist>
+EOF
+}
+
+write_plist "$CONTENTS/Info.plist" "$APP_NAME" "$EXEC_NAME" "$BUNDLE_ID" "0" "$ICON_PLIST_ENTRY"
+
+# Create the 5 CEF helper bundles required on macOS.
+# CEF resolves helpers by `<main_exec_name> Helper[ (Kind)].app`.
+for suffix in "Helper" "Helper (GPU)" "Helper (Renderer)" "Helper (Plugin)" "Helper (Alerts)"; do
+    helper_name="${EXEC_NAME} ${suffix}"
+    helper_id="${BUNDLE_ID}.helper"
+    helper_app="$FRAMEWORKS/${helper_name}.app"
+    mkdir -p "$helper_app/Contents/MacOS"
+    cp "$BIN" "$helper_app/Contents/MacOS/${helper_name}"
+    write_plist "$helper_app/Contents/Info.plist" "$helper_name" "$helper_name" "$helper_id" "1" ""
+done
+
+echo "[rowser] Packaged macOS app bundle at: $APP_BUNDLE"

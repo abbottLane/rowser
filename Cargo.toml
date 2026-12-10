@@ -2,7 +2,15 @@
 name = "rowser"
 version = "0.1.0"
 edition = "2024"
-description = "A Chromium-based desktop browser built in Rust with persistent left-side tab folders"
+license = "MIT"
+description = "A Chromium-based desktop browser built in Rust with persistent left-side tab folders, Cyberpunk Winamp skins, live audio visualizer, and free-moving PiP"
+repository = "https://github.com/abbottLane/rowser"
+readme = "README.md"
+keywords = ["browser", "chromium", "cef", "tabs", "rust"]
+categories = ["web-programming", "gui"]
+
+[package.metadata.cef.bundle]
+helper_name = "rowser"
 
 [dependencies]
 cef = "=156.6.0"
@@ -10,6 +18,16 @@ cef-dll-sys = "=156.6.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 uuid = { version = "1.11", features = ["v4"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.3"
+objc2-foundation = "0.3.2"
+objc2-app-kit = { version = "0.3.2", features = [
+    "NSApplication",
+    "NSEvent",
+    "NSResponder",
+    "NSRunningApplication",
+] }
 
 [dev-dependencies]
 tempfile = "3.15"

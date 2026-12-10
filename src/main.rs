@@ -1,5 +1,7 @@
 mod audio;
 mod cef_app;
+#[cfg(target_os = "macos")]
+mod mac;
 mod model;
 mod ui;
 
@@ -91,6 +93,21 @@ fn main() {
         return;
     }
 
+    // On macOS, load `Chromium Embedded Framework.framework` dynamically before
+    // invoking any CEF API functions and keep the loader alive until exit.
+    #[cfg(target_os = "macos")]
+    let _cef_library = {
+        let exe_path = std::env::current_exe().expect("failed to resolve current executable path");
+        let is_helper =
+            is_subprocess_hint || exe_path.to_string_lossy().contains(".app/Contents/Frameworks/");
+        let loader = cef::library_loader::LibraryLoader::new(&exe_path, is_helper);
+        assert!(
+            loader.load(),
+            "[rowser] failed to load Chromium Embedded Framework.framework"
+        );
+        loader
+    };
+
     // Initialize the CEF API version hash before calling any CEF functions.
     let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
 
@@ -104,6 +121,9 @@ fn main() {
     let is_browser_process = cmd_line.has_switch(Some(&type_switch)) == 0;
 
     if is_browser_process {
+        #[cfg(target_os = "macos")]
+        mac::setup_application();
+
         let cli = parse_cli_options();
         if cli.show_help {
             print_help();
@@ -151,6 +171,9 @@ fn main() {
             eprintln!("[rowser] failed to initialize CEF");
             std::process::exit(1);
         }
+
+        #[cfg(target_os = "macos")]
+        let _app_delegate = mac::setup_app_delegate();
 
         run_message_loop();
         shutdown();

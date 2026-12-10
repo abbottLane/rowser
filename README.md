@@ -5,7 +5,16 @@
 <h1 align="center">Rowser</h1>
 
 <p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-00f0ff.svg" alt="MIT License" /></a>
+  <a href="https://github.com/abbottLane/rowser/actions/workflows/ci.yml"><img src="https://github.com/abbottLane/rowser/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+</p>
+
+<p align="center">
   A fast, Chromium-based desktop browser built in <strong>Rust</strong> (<code>cef-rs</code> + CEF Views) with persistent left-side nested tab folders, Cyberpunk Winamp skins, a live system-audio FFT visualizer, and a compact free-moving Window-in-Window (PiP) Mini Deck.
+</p>
+
+<p align="center">
+  <img src="assets/screenshot.png" alt="Rowser UI Screenshot" width="100%" />
 </p>
 
 ## Features
@@ -30,7 +39,7 @@
 
 ### Prerequisites
 
-- **Rust** (stable, edition 2024 — e.g. via `rustup` or `mise`, see `mise.toml`)
+- **Rust** (stable, edition 2024 — via `rustup` or `mise`, see `mise.toml`)
 - **CMake**, **Ninja**, and a **C++20 compiler** (`gcc` or `clang`) for building CEF's `libcef_dll_wrapper`
 - **Audio visualizer (optional)**: `parec` (from `libpulse` / `pipewire-pulse`) and `busctl` (`systemd`) for live system audio FFT + MPRIS track metadata
 
@@ -104,11 +113,23 @@ export GN_DEFINES='is_official_build=true proprietary_codecs=true ffmpeg_brandin
 ```
 and point `CEF_PATH` at the resulting minimal distribution directory.
 
+### Optional: Install Linux Desktop Entry & App Icons
+
+To add Rowser with its official logo to your desktop launcher (Rofi, Walker, GNOME, KDE, etc.):
+
+```bash
+./scripts/install-desktop.sh
+```
+
+This installs `assets/icon-*.png` and `rowser.desktop` into `${XDG_DATA_HOME:-$HOME/.local/share}`.
+
 ---
 
 ## Building on macOS
 
-> **Important:** macOS builds cannot be cross-compiled from Linux because `cef-dll-sys` compiles `libcef_dll_wrapper` against the macOS SDK (`AppKit`) and packages CEF into a `.app` bundle. Build natively on a Mac (Apple Silicon `aarch64-apple-darwin` or Intel `x86_64-apple-darwin`) or a macOS CI runner (e.g. GitHub Actions `macos-15`).
+Rowser includes native macOS `AppKit` integration (`src/mac.rs` implementing `CefAppProtocol` / `CrAppControlProtocol`, dynamic `Chromium Embedded Framework.framework` loading via `cef::library_loader::LibraryLoader`, `Cmd` shortcuts, native window controls, and `~/Library/Application Support/Rowser` storage).
+
+> **Note:** Build natively on a Mac (Apple Silicon `aarch64-apple-darwin` or Intel `x86_64-apple-darwin`), or download the pre-packaged `Rowser-macos-arm64` artifact from [GitHub Actions CI](https://github.com/abbottLane/rowser/actions/workflows/ci.yml).
 
 ### Prerequisites
 
@@ -117,30 +138,18 @@ xcode-select --install
 brew install cmake ninja rustup
 ```
 
-### What Is Already Cross-Platform in Rowser
+### Build & Package `Rowser.app`
 
-- **Storage path**: Automatically resolves to `~/Library/Application Support/Rowser` on macOS (`src/model/persistence.rs`).
-- **Shortcuts & input**: Maps shortcuts to `Cmd` (`EVENTFLAG_COMMAND_DOWN`) and uses the macOS `os_event` signature (`src/cef_app/handlers.rs`).
-- **Windowing & flags**: Linux-only Wayland/VA-API/Vulkan flags are guarded under `#[cfg(target_os = "linux")]` (`src/cef_app/mod.rs`), native macOS window controls (traffic lights) are preserved (`src/cef_app/window.rs`), and the PipeWire audio engine compiles as a clean no-op stub outside Linux (`src/audio.rs`).
+```bash
+export CEF_PATH="$HOME/Library/Caches/cef"
+cargo build --release
 
-### Completing a Native macOS `.app` Build
+# Package Rowser.app (with Chromium Embedded Framework.framework, helper bundles, and Rowser.icns)
+./scripts/bundle-macos.sh --release
+open target/release/Rowser.app
+```
 
-CEF on macOS requires an `AppKit` `NSApplication` delegate and `.app` bundle layout (for `Chromium Embedded Framework.framework` and helper subprocesses):
-
-1. **Add macOS `AppKit` startup shim** (following `tauri-apps/cef-rs/examples/cefsimple/src/mac/mod.rs`):
-   - Add `objc2`, `objc2-app-kit`, and `objc2-foundation` under `[target.'cfg(target_os = "macos")'.dependencies]` in `Cargo.toml`.
-   - Load `Chromium Embedded Framework.framework` via `cef::library_loader::LibraryLoader` at the top of `main()` and subclass `NSApplication` to implement `CrAppControlProtocol`.
-2. **Build & bundle `Rowser.app`**:
-   ```bash
-   export CEF_PATH="$HOME/Library/Caches/cef"
-   cargo build --release
-
-   # Package Rowser.app + Rowser Helper*.app bundles with cef-rs's bundler:
-   cargo install bundle-cef-app
-   bundle-cef-app --release
-   open target/release/Rowser.app
-   ```
-3. *(Optional)* For H.264/AAC proprietary codecs on macOS, compile CEF `156.0.30` with `GN_DEFINES='is_official_build=true proprietary_codecs=true ffmpeg_branding="Chrome"'` and point `CEF_PATH` to that build before running `cargo build --release`.
+*(Optional)* For H.264/AAC proprietary codecs on macOS, compile CEF `156.0.30` with `GN_DEFINES='is_official_build=true proprietary_codecs=true ffmpeg_branding="Chrome"'` and point `CEF_PATH` to that build before running `cargo build --release` and `./scripts/bundle-macos.sh`.
 
 ---
 
@@ -177,10 +186,15 @@ rowser [--data-dir <PATH>] [--url <URL>] [URL]
 - `src/model/` — Pure Rust workspace state machine (`WorkspaceStore`), URL/search normalization, nested folder cycle protection, undo-close stack, and atomic crash-safe JSON persistence (`WorkspacePersistence` + `AsyncPersistenceWorker`).
 - `src/audio.rs` — Pure-Rust Radix-2 FFT spectrum analyzer, zero-crossing oscilloscope, PipeWire/PulseAudio monitor capture, and MPRIS D-Bus Now-Playing metadata reader.
 - `src/cef_app/` — CEF Views layout (`Window` + horizontal `BoxLayout` with left sidebar `BrowserView`, top toolbar `BrowserView`, `FillLayout` content tab stack, and free-moving `DockingMode::CUSTOM` PiP overlay), `rowser://` custom scheme handler, V8 renderer IPC bridge (`window.__rowserSend`), and browser controller.
+- `src/mac.rs` — Native macOS `NSApplication` / `CefAppProtocol` delegate for clean event pumping and orderly shutdown.
 - `src/ui/` — Self-contained Cyberpunk Winamp chrome (`skin.css`, `sidebar.html`, `toolbar.html`, `newtab.html`, `settings.html`, `pip_bar.html`) embedded into the binary via `include_str!`.
 
 ## Tests
 
 ```bash
-CEF_PATH="$HOME/.local/share/cef-proprietary" cargo test
+CEF_PATH="$HOME/.local/share/cef" cargo test
 ```
+
+## License
+
+Rowser is licensed under the [MIT License](LICENSE).
