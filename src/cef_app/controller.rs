@@ -449,24 +449,28 @@ impl BrowserController {
         }
     }
 
+    /// `(window, "<display title> — Rowser")` when `tab_id` is the active tab.
+    fn active_window_title_locked(&self, tab_id: &str) -> Option<(Window, String)> {
+        if self.store.state.active_tab_id.as_deref() != Some(tab_id) {
+            return None;
+        }
+        let title = self.store.tab(tab_id)?.display_title().to_string();
+        let formatted = if title.ends_with("— Rowser") || title == "Rowser" {
+            title
+        } else {
+            format!("{title} — Rowser")
+        };
+        self.window.clone().map(|w| (w, formatted))
+    }
+
     pub fn on_tab_title_change(this: &Arc<Mutex<Self>>, tab_id: &str, title: String) {
         let (changed, window_title) = {
             let mut ctrl = this.lock().expect("controller lock poisoned");
-            let changed = ctrl.store.update_tab_title(tab_id, title.clone());
+            let changed = ctrl.store.update_tab_title(tab_id, title);
             if changed {
                 ctrl.schedule_persist_locked();
             }
-            let win_title = if ctrl.store.state.active_tab_id.as_deref() == Some(tab_id) {
-                let formatted = if title.ends_with("— Rowser") || title == "Rowser" {
-                    title.clone()
-                } else {
-                    format!("{title} — Rowser")
-                };
-                ctrl.window.clone().map(|w| (w, formatted))
-            } else {
-                None
-            };
-            (changed, win_title)
+            (changed, ctrl.active_window_title_locked(tab_id))
         };
 
         if let Some((window, formatted)) = window_title {
@@ -880,6 +884,21 @@ impl BrowserController {
                     let mut ctrl = this.lock().expect("controller lock poisoned");
                     ctrl.store.create_folder(name, color, parent_id);
                     ctrl.schedule_persist_locked();
+                }
+                Self::sync_ui_on_ui(this, false);
+            }
+
+            UiCommand::RenameTab { tab_id, name } => {
+                let window_title = {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    if ctrl.store.rename_tab(&tab_id, &name) {
+                        ctrl.schedule_persist_locked();
+                    }
+                    ctrl.active_window_title_locked(&tab_id)
+                };
+                if let Some((window, formatted)) = window_title {
+                    let t = CefString::from(formatted.as_str());
+                    window.set_title(Some(&t));
                 }
                 Self::sync_ui_on_ui(this, false);
             }
@@ -1772,7 +1791,7 @@ impl BrowserController {
                 return;
             };
             let tab_url = tab.url.clone();
-            let tab_title = tab.title.clone();
+            let tab_title = tab.display_title().to_string();
 
             let pip_tab_id = ctrl.pip.as_ref().map(|p| p.tab_id.as_str());
             let prev_id_opt = ctrl
