@@ -4,6 +4,9 @@
 //! On Linux (PipeWire / PulseAudio), captures live desktop audio from `@DEFAULT_MONITOR@`
 //! via `parec` (automatically tracking Spotify, YouTube, X, or whichever output sink is
 //! active) and queries MPRIS D-Bus players via `busctl` for live `Artist — Track` display.
+//!
+//! On macOS 14.2+, captures a mono mixdown of all system audio with a private Core Audio
+//! process tap (requires the user's "System Audio Recording" permission).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -69,6 +72,15 @@ impl AudioVisualizerEngine {
             #[cfg(target_os = "linux")]
             child_pid: child_pid.clone(),
         });
+
+        #[cfg(target_os = "macos")]
+        {
+            let st_audio = state.clone();
+            let stop_audio = stop.clone();
+            let _ = std::thread::Builder::new()
+                .name("rowser-audio-fft".to_string())
+                .spawn(move || macos_tap::audio_fft_loop(st_audio, stop_audio));
+        }
 
         #[cfg(target_os = "linux")]
         {
@@ -139,6 +151,7 @@ impl Drop for AudioVisualizerEngine {
 // Pure-Rust Radix-2 FFT + Perceptual Band Binning + Zero-Crossing Oscilloscope
 // ============================================================================
 
+#[cfg(any(target_os = "linux", test))]
 const SAMPLE_RATE: f32 = 44_100.0;
 const FFT_SIZE: usize = 1024;
 const HOP_SIZE: usize = 512;
@@ -156,7 +169,12 @@ struct FftAnalyzer {
 }
 
 impl FftAnalyzer {
+    #[cfg(any(target_os = "linux", test))]
     fn new() -> Self {
+        Self::with_sample_rate(SAMPLE_RATE)
+    }
+
+    fn with_sample_rate(sample_rate: f32) -> Self {
         let mut hann = [0.0f32; FFT_SIZE];
         let denom = (FFT_SIZE - 1) as f32;
         for (i, w) in hann.iter_mut().enumerate() {
@@ -167,7 +185,7 @@ impl FftAnalyzer {
         let f_min: f32 = 42.0;
         let f_max: f32 = 15_500.0;
         let nyquist_bins = FFT_SIZE / 2;
-        let hz_per_bin = SAMPLE_RATE / (FFT_SIZE as f32);
+        let hz_per_bin = sample_rate / (FFT_SIZE as f32);
 
         let mut band_ranges = [(1usize, 2usize); BAND_COUNT];
         let mut band_tilt = [1.0f32; BAND_COUNT];
@@ -350,6 +368,489 @@ fn fft_in_place(re: &mut [f32], im: &mut [f32]) {
             i += len;
         }
         len <<= 1;
+    }
+}
+
+// ============================================================================
+// macOS Core Audio Process Tap (system audio) Capture
+// ============================================================================
+
+#[cfg(target_os = "macos")]
+mod macos_tap {
+    //! A private, unmuted, mono global process tap is attached to a private aggregate
+    //! device; its IOProc copies samples into a lock-free ring that the analysis thread
+    //! drains into [`FftAnalyzer`]. The tap is rebuilt when the default output device
+    //! changes or the audio stream stalls (e.g. headphones disconnected).
+
+    use super::{BAND_COUNT, FFT_SIZE, FftAnalyzer, HOP_SIZE, SharedAudioState, WAVE_COUNT};
+    use objc2::msg_send;
+    use objc2::rc::{Allocated, Retained, autoreleasepool};
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString, NSUUID};
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    type OSStatus = i32;
+    type AudioObjectID = u32;
+    type IoProcId = *mut c_void;
+    type IoProc = unsafe extern "C" fn(
+        AudioObjectID,
+        *const c_void,
+        *const AudioBufferList,
+        *const c_void,
+        *mut AudioBufferList,
+        *const c_void,
+        *mut c_void,
+    ) -> OSStatus;
+
+    #[repr(C)]
+    struct PropertyAddress {
+        selector: u32,
+        scope: u32,
+        element: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct StreamDescription {
+        sample_rate: f64,
+        format_id: u32,
+        format_flags: u32,
+        bytes_per_packet: u32,
+        frames_per_packet: u32,
+        bytes_per_frame: u32,
+        channels_per_frame: u32,
+        bits_per_channel: u32,
+        reserved: u32,
+    }
+
+    #[repr(C)]
+    struct AudioBuffer {
+        channels: u32,
+        byte_size: u32,
+        data: *mut c_void,
+    }
+
+    #[repr(C)]
+    struct AudioBufferList {
+        count: u32,
+        buffers: [AudioBuffer; 1],
+    }
+
+    const fn fourcc(code: &[u8; 4]) -> u32 {
+        u32::from_be_bytes(*code)
+    }
+
+    const SYSTEM_OBJECT: AudioObjectID = 1;
+    const SCOPE_GLOBAL: u32 = fourcc(b"glob");
+    const DEFAULT_OUTPUT_DEVICE: u32 = fourcc(b"dOut");
+    const DEVICE_UID: u32 = fourcc(b"uid ");
+    const TAP_FORMAT: u32 = fourcc(b"tfmt");
+    const FORMAT_LINEAR_PCM: u32 = fourcc(b"lpcm");
+    const FORMAT_FLAG_FLOAT: u32 = 1;
+
+    #[link(name = "CoreAudio", kind = "framework")]
+    unsafe extern "C" {
+        fn AudioObjectGetPropertyData(
+            object: AudioObjectID,
+            address: *const PropertyAddress,
+            qualifier_size: u32,
+            qualifier: *const c_void,
+            data_size: *mut u32,
+            data: *mut c_void,
+        ) -> OSStatus;
+        fn AudioHardwareCreateAggregateDevice(
+            description: *const AnyObject,
+            device: *mut AudioObjectID,
+        ) -> OSStatus;
+        fn AudioHardwareDestroyAggregateDevice(device: AudioObjectID) -> OSStatus;
+        fn AudioDeviceCreateIOProcID(
+            device: AudioObjectID,
+            proc_: IoProc,
+            client_data: *mut c_void,
+            proc_id: *mut IoProcId,
+        ) -> OSStatus;
+        fn AudioDeviceDestroyIOProcID(device: AudioObjectID, proc_id: IoProcId) -> OSStatus;
+        fn AudioDeviceStart(device: AudioObjectID, proc_id: IoProcId) -> OSStatus;
+        fn AudioDeviceStop(device: AudioObjectID, proc_id: IoProcId) -> OSStatus;
+    }
+
+    unsafe extern "C" {
+        fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void;
+    }
+    const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+
+    type CreateProcessTapFn =
+        unsafe extern "C" fn(*const AnyObject, *mut AudioObjectID) -> OSStatus;
+    type DestroyProcessTapFn = unsafe extern "C" fn(AudioObjectID) -> OSStatus;
+
+    /// Process taps exist only on macOS 14.2+; resolve at runtime so older systems still launch.
+    fn tap_api() -> Option<(CreateProcessTapFn, DestroyProcessTapFn)> {
+        unsafe {
+            let create = dlsym(RTLD_DEFAULT, c"AudioHardwareCreateProcessTap".as_ptr());
+            let destroy = dlsym(RTLD_DEFAULT, c"AudioHardwareDestroyProcessTap".as_ptr());
+            if create.is_null() || destroy.is_null() || AnyClass::get(c"CATapDescription").is_none()
+            {
+                return None;
+            }
+            Some((
+                std::mem::transmute::<*mut c_void, CreateProcessTapFn>(create),
+                std::mem::transmute::<*mut c_void, DestroyProcessTapFn>(destroy),
+            ))
+        }
+    }
+
+    fn get_property<T>(object: AudioObjectID, selector: u32, out: &mut T) -> Result<(), OSStatus> {
+        let address = PropertyAddress {
+            selector,
+            scope: SCOPE_GLOBAL,
+            element: 0,
+        };
+        let mut size = std::mem::size_of::<T>() as u32;
+        let status = unsafe {
+            AudioObjectGetPropertyData(
+                object,
+                &address,
+                0,
+                std::ptr::null(),
+                &mut size,
+                (out as *mut T).cast(),
+            )
+        };
+        if status == 0 { Ok(()) } else { Err(status) }
+    }
+
+    fn default_output_device() -> Option<AudioObjectID> {
+        let mut device: AudioObjectID = 0;
+        get_property(SYSTEM_OBJECT, DEFAULT_OUTPUT_DEVICE, &mut device).ok()?;
+        (device != 0).then_some(device)
+    }
+
+    fn device_uid(device: AudioObjectID) -> Option<Retained<NSString>> {
+        let mut uid: *mut NSString = std::ptr::null_mut();
+        get_property(device, DEVICE_UID, &mut uid).ok()?;
+        // The HAL returns a +1 CFStringRef (toll-free bridged to NSString).
+        unsafe { Retained::from_raw(uid) }
+    }
+
+    /// Single-producer (IOProc) / single-consumer (analysis thread) sample ring.
+    struct SampleRing {
+        samples: Box<[AtomicU32]>,
+        written: AtomicUsize,
+        callbacks: AtomicU64,
+    }
+
+    const RING_LEN: usize = 1 << 15;
+
+    impl SampleRing {
+        fn new() -> Self {
+            Self {
+                samples: (0..RING_LEN).map(|_| AtomicU32::new(0)).collect(),
+                written: AtomicUsize::new(0),
+                callbacks: AtomicU64::new(0),
+            }
+        }
+    }
+
+    /// Realtime IOProc: mix every input channel down to mono and publish it. No locks or allocation.
+    unsafe extern "C" fn io_proc(
+        _device: AudioObjectID,
+        _now: *const c_void,
+        input: *const AudioBufferList,
+        _input_time: *const c_void,
+        _output: *mut AudioBufferList,
+        _output_time: *const c_void,
+        client_data: *mut c_void,
+    ) -> OSStatus {
+        let ring = unsafe { &*(client_data as *const SampleRing) };
+        ring.callbacks.fetch_add(1, Ordering::Relaxed);
+        let Some(list) = (unsafe { input.as_ref() }) else {
+            return 0;
+        };
+        let buffers =
+            unsafe { std::slice::from_raw_parts(list.buffers.as_ptr(), list.count as usize) };
+
+        let mut frames = usize::MAX;
+        let mut total_channels = 0usize;
+        for b in buffers {
+            if b.data.is_null() || b.channels == 0 {
+                continue;
+            }
+            frames = frames.min(b.byte_size as usize / (4 * b.channels as usize));
+            total_channels += b.channels as usize;
+        }
+        if total_channels == 0 || frames == usize::MAX {
+            return 0;
+        }
+
+        let scale = 1.0 / total_channels as f32;
+        let start = ring.written.load(Ordering::Relaxed);
+        for frame in 0..frames {
+            let mut sum = 0.0f32;
+            for b in buffers {
+                if b.data.is_null() || b.channels == 0 {
+                    continue;
+                }
+                let ch = b.channels as usize;
+                let data = b.data as *const f32;
+                for c in 0..ch {
+                    sum += unsafe { *data.add(frame * ch + c) };
+                }
+            }
+            let s = sum * scale;
+            let s = if s.is_finite() { s } else { 0.0 };
+            ring.samples[(start + frame) % RING_LEN].store(s.to_bits(), Ordering::Relaxed);
+        }
+        ring.written.store(start + frames, Ordering::Release);
+        0
+    }
+
+    struct TapSession {
+        destroy_tap: DestroyProcessTapFn,
+        tap: AudioObjectID,
+        aggregate: AudioObjectID,
+        proc_id: IoProcId,
+        ring: *const SampleRing,
+        sample_rate: f32,
+        output_device: Option<AudioObjectID>,
+    }
+
+    impl TapSession {
+        fn start() -> Result<Self, String> {
+            let (create_tap, destroy_tap) =
+                tap_api().ok_or("Core Audio process taps require macOS 14.2+")?;
+            autoreleasepool(|_| unsafe {
+                let cls = AnyClass::get(c"CATapDescription").ok_or("CATapDescription missing")?;
+                let no_exclusions = NSArray::<NSNumber>::new();
+                let alloc: Allocated<AnyObject> = msg_send![cls, alloc];
+                let desc: Option<Retained<AnyObject>> =
+                    msg_send![alloc, initMonoGlobalTapButExcludeProcesses: &*no_exclusions];
+                let desc = desc.ok_or("failed to create CATapDescription")?;
+                let _: () = msg_send![&*desc, setPrivate: true];
+                let _: () = msg_send![&*desc, setName: &*NSString::from_str("Rowser Visualizer")];
+                let uuid: Retained<NSUUID> = msg_send![&*desc, UUID];
+                let tap_uid = uuid.UUIDString();
+
+                let mut tap: AudioObjectID = 0;
+                let status = create_tap(&*desc, &mut tap);
+                if status != 0 || tap == 0 {
+                    return Err(format!("AudioHardwareCreateProcessTap failed ({status})"));
+                }
+
+                let mut session = Self {
+                    destroy_tap,
+                    tap,
+                    aggregate: 0,
+                    proc_id: std::ptr::null_mut(),
+                    ring: std::ptr::null(),
+                    sample_rate: 48_000.0,
+                    output_device: default_output_device(),
+                };
+
+                let mut format = StreamDescription::default();
+                if get_property(tap, TAP_FORMAT, &mut format).is_ok() {
+                    if format.format_id != FORMAT_LINEAR_PCM
+                        || format.format_flags & FORMAT_FLAG_FLOAT == 0
+                        || format.bits_per_channel != 32
+                    {
+                        return Err("unexpected (non-float32) tap format".to_string());
+                    }
+                    if format.sample_rate > 0.0 {
+                        session.sample_rate = format.sample_rate as f32;
+                    }
+                }
+
+                let key = NSString::from_str;
+                let yes = NSNumber::new_bool(true);
+                let no = NSNumber::new_bool(false);
+                let tap_entry = NSDictionary::<NSString, AnyObject>::from_slices(
+                    &[&*key("uid"), &*key("drift")],
+                    &[&*tap_uid, &*yes],
+                );
+                let taps = NSArray::<AnyObject>::from_slice(&[&*tap_entry]);
+                let aggregate_uid = key(&format!("io.rowser.visualizer.{}", tap_uid));
+                let name = key("Rowser Visualizer Tap");
+
+                let mut keys: Vec<Retained<NSString>> = vec![
+                    key("name"),
+                    key("uid"),
+                    key("private"),
+                    key("stacked"),
+                    key("tapautostart"),
+                    key("taps"),
+                ];
+                let mut values: Vec<Retained<AnyObject>> = vec![
+                    Retained::into_super(Retained::into_super(name)),
+                    Retained::into_super(Retained::into_super(aggregate_uid)),
+                    Retained::into_super(Retained::into_super(Retained::into_super(yes.clone()))),
+                    Retained::into_super(Retained::into_super(Retained::into_super(no))),
+                    Retained::into_super(Retained::into_super(Retained::into_super(yes))),
+                    Retained::into_super(Retained::into_super(taps)),
+                ];
+                // Clock the aggregate from the current output device, like Apple's tap samples.
+                if let Some(output_uid) = session.output_device.and_then(device_uid) {
+                    let sub = NSDictionary::<NSString, AnyObject>::from_slices(
+                        &[&*key("uid")],
+                        &[&*output_uid],
+                    );
+                    keys.push(key("master"));
+                    values.push(Retained::into_super(Retained::into_super(output_uid)));
+                    keys.push(key("subdevices"));
+                    values.push(Retained::into_super(Retained::into_super(NSArray::<
+                        AnyObject,
+                    >::from_slice(
+                        &[&*sub]
+                    ))));
+                }
+                let key_refs: Vec<&NSString> = keys.iter().map(|k| &**k).collect();
+                let value_refs: Vec<&AnyObject> = values.iter().map(|v| &**v).collect();
+                let description =
+                    NSDictionary::<NSString, AnyObject>::from_slices(&key_refs, &value_refs);
+
+                let status = AudioHardwareCreateAggregateDevice(
+                    (&*description as *const NSDictionary<NSString, AnyObject>).cast(),
+                    &mut session.aggregate,
+                );
+                if status != 0 || session.aggregate == 0 {
+                    return Err(format!(
+                        "AudioHardwareCreateAggregateDevice failed ({status})"
+                    ));
+                }
+
+                session.ring = Arc::into_raw(Arc::new(SampleRing::new()));
+                let status = AudioDeviceCreateIOProcID(
+                    session.aggregate,
+                    io_proc,
+                    session.ring as *mut c_void,
+                    &mut session.proc_id,
+                );
+                if status != 0 || session.proc_id.is_null() {
+                    session.proc_id = std::ptr::null_mut();
+                    return Err(format!("AudioDeviceCreateIOProcID failed ({status})"));
+                }
+                let status = AudioDeviceStart(session.aggregate, session.proc_id);
+                if status != 0 {
+                    return Err(format!("AudioDeviceStart failed ({status})"));
+                }
+                Ok(session)
+            })
+        }
+
+        fn ring(&self) -> &SampleRing {
+            unsafe { &*self.ring }
+        }
+    }
+
+    impl Drop for TapSession {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.proc_id.is_null() {
+                    AudioDeviceStop(self.aggregate, self.proc_id);
+                    AudioDeviceDestroyIOProcID(self.aggregate, self.proc_id);
+                }
+                if self.aggregate != 0 {
+                    AudioHardwareDestroyAggregateDevice(self.aggregate);
+                }
+                if self.tap != 0 {
+                    (self.destroy_tap)(self.tap);
+                }
+                // The IOProc is destroyed, so nothing else references the ring now.
+                if !self.ring.is_null() {
+                    drop(Arc::from_raw(self.ring));
+                }
+            }
+        }
+    }
+
+    fn clear(state: &Mutex<SharedAudioState>) {
+        if let Ok(mut st) = state.lock() {
+            st.bands = [0; BAND_COUNT];
+            st.wave = [0; WAVE_COUNT];
+            st.active = false;
+        }
+    }
+
+    fn sleep_unless_stopped(stop: &AtomicBool, total: Duration) {
+        let deadline = Instant::now() + total;
+        while !stop.load(Ordering::Acquire) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    pub(super) fn audio_fft_loop(state: Arc<Mutex<SharedAudioState>>, stop: Arc<AtomicBool>) {
+        if tap_api().is_none() {
+            eprintln!("[rowser] audio visualizer: system audio capture requires macOS 14.2+");
+            return;
+        }
+        let mut last_error = String::new();
+        while !stop.load(Ordering::Acquire) {
+            let session = match TapSession::start() {
+                Ok(s) => s,
+                Err(err) => {
+                    if err != last_error {
+                        eprintln!("[rowser] audio visualizer: {err}");
+                        last_error = err;
+                    }
+                    sleep_unless_stopped(&stop, Duration::from_secs(5));
+                    continue;
+                }
+            };
+            last_error.clear();
+            run_session(&session, &state, &stop);
+            drop(session);
+            clear(&state);
+            sleep_unless_stopped(&stop, Duration::from_millis(500));
+        }
+    }
+
+    /// Drains the ring into the analyzer until stopped, the output device changes, or the
+    /// stream stalls after having run (device unplugged / audio server restart).
+    fn run_session(session: &TapSession, state: &Mutex<SharedAudioState>, stop: &AtomicBool) {
+        let ring = session.ring();
+        let mut analyzer = FftAnalyzer::with_sample_rate(session.sample_rate);
+        let mut window = [0.0f32; FFT_SIZE];
+        let mut read = ring.written.load(Ordering::Acquire);
+        let mut last_callbacks = 0u64;
+        let mut last_progress = Instant::now();
+        let mut last_device_check = Instant::now();
+
+        while !stop.load(Ordering::Acquire) {
+            let written = ring.written.load(Ordering::Acquire);
+            if written.wrapping_sub(read) > RING_LEN / 2 {
+                read = written - HOP_SIZE; // fell behind; skip to fresh audio
+            }
+            while written.wrapping_sub(read) >= HOP_SIZE {
+                window.copy_within(HOP_SIZE..FFT_SIZE, 0);
+                for (i, slot) in window[FFT_SIZE - HOP_SIZE..].iter_mut().enumerate() {
+                    *slot =
+                        f32::from_bits(ring.samples[(read + i) % RING_LEN].load(Ordering::Relaxed));
+                }
+                read += HOP_SIZE;
+                let (bands, wave, active) = analyzer.process(&window);
+                if let Ok(mut st) = state.lock() {
+                    st.bands = bands;
+                    st.wave = wave;
+                    st.active = active;
+                }
+            }
+
+            let callbacks = ring.callbacks.load(Ordering::Relaxed);
+            if callbacks != last_callbacks {
+                last_callbacks = callbacks;
+                last_progress = Instant::now();
+            } else if callbacks > 0 && last_progress.elapsed() > Duration::from_secs(3) {
+                return; // stream died; rebuild
+            }
+            if last_device_check.elapsed() > Duration::from_secs(1) {
+                last_device_check = Instant::now();
+                if default_output_device() != session.output_device {
+                    return; // follow the user to the new output device
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 
