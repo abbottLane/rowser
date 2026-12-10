@@ -770,7 +770,7 @@
 
       function monogramFor(tab) {
         const host = extractHost(tab.url);
-        const src = (host || tab.title || "R").replace(/[^a-zA-Z0-9]/g, "");
+        const src = (host || tab.custom_title || tab.title || "R").replace(/[^a-zA-Z0-9]/g, "");
         return (src[0] || "R").toUpperCase();
       }
 
@@ -853,7 +853,7 @@
         return (
           '<button type="button" class="card-tab' + (isActive ? " active" : "") + '" data-tab-id="' + escapeHtml(tab.id) + '" title="' + escapeHtml(tab.url || tab.title) + '">' +
             '<span class="card-tab-fav">' + favHtml + '</span>' +
-            '<span class="card-tab-title">' + escapeHtml(tab.title || host || "New Tab") + '</span>' +
+            '<span class="card-tab-title">' + escapeHtml(tab.custom_title || tab.title || host || "New Tab") + '</span>' +
             (host ? '<span class="card-tab-host">' + escapeHtml(host) + '</span>' : "") +
           '</button>'
         );
