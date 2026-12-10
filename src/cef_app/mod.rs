@@ -1,5 +1,6 @@
 pub mod controller;
 pub mod handlers;
+pub mod permissions;
 pub mod pip;
 pub mod scheme;
 pub mod window;

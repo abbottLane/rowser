@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::handlers::{ChromeRole, ChromeUiClient, WebTabClient};
+use super::permissions::{MediaKinds, MediaPermissions, PermissionReply};
 use super::pip::{
     MSG_PIP_CSS_ENTER, MSG_PIP_CSS_EXIT, MSG_PIP_PAUSE, MSG_PIP_TOGGLE_PLAY, MSG_PROBE_VIDEO,
     PIP_BAR_URL, PipBarViewDelegate, clamp_pip_position, pip_clamped_size, pip_corner_position,
@@ -65,6 +66,7 @@ pub struct BrowserController {
     audio: Arc<AudioVisualizerEngine>,
     last_audio_active: bool,
     last_audio_meta: (String, String),
+    media_permissions: MediaPermissions,
 }
 
 impl BrowserController {
@@ -104,6 +106,7 @@ impl BrowserController {
             audio: AudioVisualizerEngine::start(),
             last_audio_active: false,
             last_audio_meta: (String::new(), String::new()),
+            media_permissions: MediaPermissions::default(),
         }))
     }
 
@@ -180,7 +183,10 @@ impl BrowserController {
             _ => "saved",
         };
         let pip_state = self.build_pip_state_locked();
-        let snap = self.store.snapshot(&runtime_map, status, pip_state);
+        let mut snap = self.store.snapshot(&runtime_map, status, pip_state);
+        snap.permission_prompt = self
+            .media_permissions
+            .prompt_for_tab(self.store.state.active_tab_id.as_deref());
         serde_json::to_string(&snap).unwrap_or_else(|_| "{}".to_string())
     }
 
@@ -287,7 +293,13 @@ impl BrowserController {
                 return 1;
             }
             if ctrl.is_closing {
-                return 0;
+                // We already force-closed every browser below. For browsers hosted in a CEF
+                // Views window, CEF completes that close by asking the window to close
+                // (LifeSpanHandler::DoClose defaults to false); refusing here cancelled the
+                // teardown, so the window's close button never closed Rowser. Let it close:
+                // destroying the window destroys the remaining browsers, and the last
+                // on_browser_before_close quits the message loop.
+                return 1;
             }
             ctrl.is_closing = true;
             let mut list = Vec::with_capacity(ctrl.live_tabs.len() + 3);
@@ -389,6 +401,13 @@ impl BrowserController {
     }
 
     pub fn on_browser_before_close(this: &Arc<Mutex<Self>>, browser_id: i32) {
+        let abandoned = {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            ctrl.media_permissions.browser_closed(browser_id)
+        };
+        for (reply, allow) in abandoned {
+            reply.answer(allow);
+        }
         let (closing_view, content_panel, closing_overlay, should_quit) = {
             let mut ctrl = this.lock().expect("controller lock poisoned");
             ctrl.open_browser_ids.remove(&browser_id);
@@ -446,6 +465,53 @@ impl BrowserController {
 
         if should_quit {
             quit_message_loop();
+        }
+    }
+
+    /// Camera/microphone request from a web tab (UI thread). Answers immediately when this
+    /// site already has a decision this session; otherwise shows the toolbar prompt.
+    pub fn handle_media_request(
+        this: &Arc<Mutex<Self>>,
+        tab_id: &str,
+        browser_id: i32,
+        origin: &str,
+        kinds: MediaKinds,
+        reply: PermissionReply,
+    ) {
+        let immediate = {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            ctrl.media_permissions
+                .request(tab_id, browser_id, origin, kinds, reply)
+        };
+        match immediate {
+            Some((reply, allow)) => reply.answer(allow),
+            None => Self::sync_ui_on_ui(this, false),
+        }
+    }
+
+    /// A tab's main frame started loading a new document: deny its stale media requests.
+    pub fn on_tab_document_changed(this: &Arc<Mutex<Self>>, browser_id: i32) {
+        let stale = {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            ctrl.media_permissions.browser_closed(browser_id)
+        };
+        if stale.is_empty() {
+            return;
+        }
+        for (reply, allow) in stale {
+            reply.answer(allow);
+        }
+        Self::sync_ui_on_ui(this, false);
+    }
+
+    /// CEF dismissed a permission prompt on its own (navigation, closed tab, ...).
+    pub fn handle_permission_prompt_dismissed(this: &Arc<Mutex<Self>>, prompt_id: u64) {
+        let changed = {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            ctrl.media_permissions.dismiss_prompt(prompt_id)
+        };
+        if changed {
+            Self::sync_ui_on_ui(this, false);
         }
     }
 
@@ -1018,6 +1084,17 @@ impl BrowserController {
                     win.layout();
                 }
                 Self::refresh_pip_insets_on_ui(this);
+                Self::sync_ui_on_ui(this, false);
+            }
+
+            UiCommand::ResolvePermission { id, allow } => {
+                let answers = {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    ctrl.media_permissions.resolve(id, allow)
+                };
+                for (reply, allow) in answers {
+                    reply.answer(allow);
+                }
                 Self::sync_ui_on_ui(this, false);
             }
 

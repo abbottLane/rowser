@@ -799,6 +799,7 @@ impl WorkspaceStore {
             search_engine_template: self.state.search_engine_template.clone(),
             auto_pip: self.state.auto_pip,
             pip,
+            permission_prompt: None,
         }
     }
 
