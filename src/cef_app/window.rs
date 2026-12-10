@@ -248,6 +248,12 @@ wrap_window_delegate! {
             1
         }
 
+        // cef-rs defaults this to 0 (C++ defaults to !IsFrameless), which strips the macOS
+        // traffic-light close/minimize/zoom buttons from popup windows.
+        fn with_standard_window_buttons(&self, _window: Option<&mut Window>) -> i32 {
+            1
+        }
+
         fn window_runtime_style(&self) -> RuntimeStyle {
             RuntimeStyle::ALLOY
         }
@@ -432,6 +438,11 @@ wrap_window_delegate! {
             // Frameless integrates cleanly with Linux tiling WMs (Hyprland/Sway);
             // keep native titlebar/traffic-light window controls on macOS/Windows.
             if cfg!(target_os = "linux") { 1 } else { 0 }
+        }
+
+        // Native macOS traffic lights (cef-rs defaults this to 0; ignored off macOS).
+        fn with_standard_window_buttons(&self, _window: Option<&mut Window>) -> i32 {
+            if cfg!(target_os = "linux") { 0 } else { 1 }
         }
 
         fn window_runtime_style(&self) -> RuntimeStyle {

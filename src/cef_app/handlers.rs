@@ -546,7 +546,64 @@ wrap_keyboard_handler! {
 wrap_client! {
     pub struct PopupBrowserClient;
 
-    impl Client {}
+    impl Client {
+        fn keyboard_handler(&self) -> Option<KeyboardHandler> {
+            Some(PopupKeyboardHandler::new())
+        }
+    }
+}
+
+// Popup windows hold a single page, so Cmd+W / Ctrl+W closes the popup window itself.
+wrap_keyboard_handler! {
+    struct PopupKeyboardHandler;
+
+    impl KeyboardHandler {
+        #[cfg(target_os = "linux")]
+        fn on_pre_key_event(
+            &self,
+            browser: Option<&mut Browser>,
+            event: Option<&KeyEvent>,
+            _os_event: Option<&mut sys::XEvent>,
+            _is_keyboard_shortcut: Option<&mut ::std::os::raw::c_int>,
+        ) -> ::std::os::raw::c_int {
+            close_popup_on_shortcut(browser, event).into()
+        }
+
+        #[cfg(target_os = "macos")]
+        fn on_pre_key_event(
+            &self,
+            browser: Option<&mut Browser>,
+            event: Option<&KeyEvent>,
+            _os_event: *mut u8,
+            _is_keyboard_shortcut: Option<&mut ::std::os::raw::c_int>,
+        ) -> ::std::os::raw::c_int {
+            close_popup_on_shortcut(browser, event).into()
+        }
+    }
+}
+
+fn close_popup_on_shortcut(browser: Option<&mut Browser>, event: Option<&KeyEvent>) -> bool {
+    let (Some(browser), Some(ev)) = (browser, event) else {
+        return false;
+    };
+    if ev.type_ != KeyEventType::RAWKEYDOWN {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    let primary = sys::cef_event_flags_t::EVENTFLAG_COMMAND_DOWN.0;
+    #[cfg(not(target_os = "macos"))]
+    let primary = sys::cef_event_flags_t::EVENTFLAG_CONTROL_DOWN.0;
+    let others = sys::cef_event_flags_t::EVENTFLAG_SHIFT_DOWN.0
+        | sys::cef_event_flags_t::EVENTFLAG_ALT_DOWN.0;
+    const VK_W: i32 = 0x57;
+    if ev.windows_key_code != VK_W || ev.modifiers & primary == 0 || ev.modifiers & others != 0 {
+        return false;
+    }
+    if let Some(host) = browser.host() {
+        // Runs onbeforeunload, then CEF closes the hosting popup window (DoClose -> false).
+        host.close_browser(0);
+    }
+    true
 }
 
 fn is_oauth_or_auth_url(url: &str) -> bool {
