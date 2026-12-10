@@ -120,10 +120,21 @@ ${icon_block}
 ${ui_element}
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <!-- macOS aborts the process (TCC) if Chromium touches a protected API without these. -->
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>Websites you visit in Rowser can request access to Bluetooth devices.</string>
     <key>NSCameraUsageDescription</key>
-    <string>Rowser</string>
+    <string>Websites you visit in Rowser can request access to your camera.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Rowser</string>
+    <string>Websites you visit in Rowser can request access to your microphone.</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>Websites you visit in Rowser can request to capture system audio.</string>
+    <key>NSLocationUsageDescription</key>
+    <string>Websites you visit in Rowser can request your location.</string>
+    <key>NSWebBrowserPublicKeyCredentialUsageDescription</key>
+    <string>Websites you visit in Rowser can use passkeys to sign you in.</string>
 </dict>
 </plist>
 EOF
