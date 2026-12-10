@@ -12,12 +12,14 @@ use objc2::{
     ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, extern_methods,
     msg_send,
     rc::Retained,
-    runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject},
+    runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject, Sel},
+    sel,
 };
 use objc2_app_kit::{
     NSApp, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSEvent,
+    NSApplicationTerminateReply, NSEvent, NSEventModifierFlags, NSMenu, NSMenuItem,
 };
+use objc2_foundation::NSString;
 
 #[derive(Default)]
 pub struct RowserApplicationIvars {
@@ -123,6 +125,74 @@ pub fn setup_application() {
     let app = NSApp(mtm);
     assert!(app.isKindOfClass(RowserApplication::class()));
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    install_main_menu(&app, mtm);
+}
+
+/// Builds the standard macOS menu bar. Actions travel the responder chain, so Chromium's
+/// focused web view handles the Edit items (clipboard shortcuts need these key equivalents)
+/// and `terminate:` reaches `RowserApplication` for an orderly CEF shutdown.
+/// Close Window is Shift+Cmd+W, matching Chrome; Cmd+W stays "close tab".
+fn install_main_menu(app: &NSApplication, mtm: MainThreadMarker) {
+    fn item(
+        menu: &NSMenu,
+        mtm: MainThreadMarker,
+        title: &str,
+        action: Option<Sel>,
+        key: &str,
+        modifiers: Option<NSEventModifierFlags>,
+    ) {
+        let item = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str(title),
+                action,
+                &NSString::from_str(key),
+            )
+        };
+        if let Some(modifiers) = modifiers {
+            item.setKeyEquivalentModifierMask(modifiers);
+        }
+        menu.addItem(&item);
+    }
+    fn submenu(bar: &NSMenu, mtm: MainThreadMarker, title: &str) -> Retained<NSMenu> {
+        let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(title));
+        let holder = NSMenuItem::new(mtm);
+        holder.setSubmenu(Some(&menu));
+        bar.addItem(&holder);
+        menu
+    }
+    let separator = |menu: &NSMenu| menu.addItem(&NSMenuItem::separatorItem(mtm));
+    let cmd_opt = NSEventModifierFlags::Command | NSEventModifierFlags::Option;
+
+    let bar = NSMenu::new(mtm);
+
+    let app_menu = submenu(&bar, mtm, "Rowser");
+    item(&app_menu, mtm, "About Rowser", Some(sel!(orderFrontStandardAboutPanel:)), "", None);
+    separator(&app_menu);
+    item(&app_menu, mtm, "Hide Rowser", Some(sel!(hide:)), "h", None);
+    item(&app_menu, mtm, "Hide Others", Some(sel!(hideOtherApplications:)), "h", Some(cmd_opt));
+    item(&app_menu, mtm, "Show All", Some(sel!(unhideAllApplications:)), "", None);
+    separator(&app_menu);
+    item(&app_menu, mtm, "Quit Rowser", Some(sel!(terminate:)), "q", None);
+
+    let edit_menu = submenu(&bar, mtm, "Edit");
+    item(&edit_menu, mtm, "Undo", Some(sel!(undo:)), "z", None);
+    item(&edit_menu, mtm, "Redo", Some(sel!(redo:)), "Z", None);
+    separator(&edit_menu);
+    item(&edit_menu, mtm, "Cut", Some(sel!(cut:)), "x", None);
+    item(&edit_menu, mtm, "Copy", Some(sel!(copy:)), "c", None);
+    item(&edit_menu, mtm, "Paste", Some(sel!(paste:)), "v", None);
+    item(&edit_menu, mtm, "Select All", Some(sel!(selectAll:)), "a", None);
+
+    let window_menu = submenu(&bar, mtm, "Window");
+    item(&window_menu, mtm, "Minimize", Some(sel!(performMiniaturize:)), "m", None);
+    item(&window_menu, mtm, "Zoom", Some(sel!(performZoom:)), "", None);
+    item(&window_menu, mtm, "Close Window", Some(sel!(performClose:)), "W", None);
+    separator(&window_menu);
+    item(&window_menu, mtm, "Bring All to Front", Some(sel!(arrangeInFront:)), "", None);
+
+    app.setMainMenu(Some(&bar));
+    app.setWindowsMenu(Some(&window_menu));
 }
 
 /// Installs the `NSApplicationDelegate` and keeps it alive for the duration of
