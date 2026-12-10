@@ -119,7 +119,7 @@
   <div class="pip-bar cyber-chassis">
     <div class="pip-info" id="pip-drag-handle" title="Drag anywhere to move · Double-click to dock back">
       <span class="pip-grip" aria-hidden="true"></span>
-      <span class="cyber-led pulsing"></span>
+      <span class="cyber-led"></span>
       <span class="pip-host" id="pip-host">MINI DECK</span>
       <span class="pip-title" id="pip-title"></span>
     </div>
@@ -242,9 +242,7 @@
           clearTimeout(moveSafetyTimer);
           moveSafetyTimer = null;
         }
-        requestAnimationFrame(() => {
-          moveInFlight = false;
-        });
+        moveInFlight = false;
       };
 
       elDragHandle.addEventListener("pointerdown", (e) => {
@@ -267,7 +265,7 @@
         if (dx === 0 && dy === 0) return;
         moveInFlight = true;
         if (moveSafetyTimer) clearTimeout(moveSafetyTimer);
-        moveSafetyTimer = setTimeout(() => { moveInFlight = false; }, 60);
+        moveSafetyTimer = setTimeout(() => { moveInFlight = false; }, 32);
         sendCmd({ type: "pip_drag_move", dx, dy });
       });
 

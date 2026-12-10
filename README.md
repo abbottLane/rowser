@@ -1,6 +1,12 @@
-# Rowser
+<p align="center">
+  <img src="assets/logo.png" alt="Rowser Logo" width="144" />
+</p>
 
-A fast, Chromium-based desktop browser built in **Rust** (`cef-rs` + CEF Views `RuntimeStyle::ALLOY`) with persistent left-side nested tab folders, Cyberpunk Winamp skins, a live system-audio FFT visualizer, and a compact free-moving Window-in-Window (PiP) Mini Deck.
+<h1 align="center">Rowser</h1>
+
+<p align="center">
+  A fast, Chromium-based desktop browser built in <strong>Rust</strong> (<code>cef-rs</code> + CEF Views) with persistent left-side nested tab folders, Cyberpunk Winamp skins, a live system-audio FFT visualizer, and a compact free-moving Window-in-Window (PiP) Mini Deck.
+</p>
 
 ## Features
 

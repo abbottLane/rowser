@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>New Tab — Rowser</title>
+  <link rel="icon" type="image/png" href="rowser://ui/logo.png" />
   <link rel="stylesheet" href="rowser://ui/skin.css" />
   <style>
     * {
@@ -600,6 +601,7 @@
   <main class="page">
     <section class="console-hero cyber-chassis">
       <div class="console-topstrip">
+        <img src="rowser://ui/logo.png" alt="Rowser" style="width:20px;height:20px;border-radius:4px;flex-shrink:0;" />
         <span class="cyber-led"></span>
         <span class="console-brand">ROWSER // DECK 2.099</span>
         <span class="winamp-grip"></span>
@@ -1013,7 +1015,7 @@
         }
       });
 
-      elEqWrap.addEventListener("click", () => { eqMode = (eqMode + 1) % 2; });
+      elEqWrap.addEventListener("click", () => { eqMode = (eqMode + 1) % 2; ensureHeroEqLoop(); });
 
       // Live digital clock + smooth Winamp-Cyberpunk spectrum canvas
       function updateClock() {
@@ -1066,6 +1068,9 @@
             elLcdKicker.textContent = "CHROMIUM RUST ENGINE // PERSISTENT TAB DECK";
           }
         }
+        if (isActive || metaChanged) {
+          ensureHeroEqLoop();
+        }
       };
       let phase = 0;
       let eqC1 = "#00f0ff";
@@ -1076,7 +1081,8 @@
       let eqHeight = 0;
       let eqDpr = window.devicePixelRatio || 1;
       let eqRafId = null;
-      const eqCtx = elHeroEq.getContext("2d", { alpha: true, desynchronized: true });
+      let lastEqDrawTs = 0;
+      const eqCtx = elHeroEq.getContext("2d", { alpha: true });
 
       function resizeHeroEq() {
         eqDpr = window.devicePixelRatio || 1;
@@ -1096,9 +1102,15 @@
         new ResizeObserver(resizeHeroEq).observe(elHeroEq);
       }
 
-      function animateEq() {
+      function animateEq(ts) {
         eqRafId = null;
         if (document.hidden) return;
+        if (ts && ts - lastEqDrawTs < 30) {
+          eqRafId = requestAnimationFrame(animateEq);
+          return;
+        }
+        lastEqDrawTs = ts || performance.now();
+
         if (!eqWidth || !eqHeight) resizeHeroEq();
         const w = eqWidth;
         const h = eqHeight;
@@ -1115,7 +1127,8 @@
         eqCtx.clearRect(0, 0, w, h);
 
         const anyLoading = Object.values(state.runtime || {}).some((r) => r && r.is_loading);
-        phase += anyLoading ? 0.12 : 0.03;
+        phase += anyLoading ? 0.22 : 0.08;
+        let stillSettling = false;
 
         if (eqMode === 0) {
           const gap = 2 * dpr;
@@ -1131,20 +1144,27 @@
               const hi = Math.min(liveAudio.bands.length - 1, lo + 1);
               const frac = fIdx - lo;
               const sample = liveAudio.bands[lo] * (1 - frac) + liveAudio.bands[hi] * frac;
-              target = Math.max(0.05, Math.min(0.98, sample));
-              const alpha = target > levels[i] ? 0.55 : 0.24;
+              target = Math.max(0.06, Math.min(0.98, sample));
+              const alpha = target > levels[i] ? 0.68 : 0.36;
               levels[i] += (target - levels[i]) * alpha;
-            } else {
-              const energy = anyLoading ? 0.72 : 0.14;
+            } else if (anyLoading) {
               const wave =
-                0.35 +
+                0.38 +
                 0.30 * Math.sin(phase * 1.2 + i * 0.48) +
                 0.18 * Math.cos(phase * 0.8 - i * 0.31);
-              target = Math.max(0.04, Math.min(0.92, wave * energy));
-              levels[i] += (target - levels[i]) * 0.16;
+              target = Math.max(0.06, Math.min(0.92, wave * 0.72));
+              levels[i] += (target - levels[i]) * 0.3;
+            } else {
+              target = 0.06;
+              levels[i] += (target - levels[i]) * 0.35;
+              if (Math.abs(levels[i] - target) > 0.008) stillSettling = true;
+              else levels[i] = target;
             }
             if (levels[i] > peaks[i]) peaks[i] = levels[i];
-            else peaks[i] = Math.max(levels[i], peaks[i] - (liveAudio.active ? 0.014 : 0.02));
+            else {
+              peaks[i] = Math.max(levels[i], peaks[i] - 0.028);
+              if (peaks[i] - levels[i] > 0.01) stillSettling = true;
+            }
 
             const barH = levels[i] * usableH;
             eqCtx.fillRect(i * (bw + gap), h - barH, bw, barH);
@@ -1161,28 +1181,33 @@
             const n = liveAudio.wave.length;
             const amp = h * 0.44;
             for (let i = 0; i < n; i++) {
-              liveAudio.smoothWave[i] += (liveAudio.wave[i] - liveAudio.smoothWave[i]) * 0.45;
+              liveAudio.smoothWave[i] += (liveAudio.wave[i] - liveAudio.smoothWave[i]) * 0.55;
               const x = (i / (n - 1)) * w;
               const y = h * 0.5 - liveAudio.smoothWave[i] * amp;
               if (i === 0) eqCtx.moveTo(x, y);
               else eqCtx.lineTo(x, y);
             }
-          } else {
+          } else if (anyLoading) {
             const step = 3 * dpr;
-            const amp = (anyLoading ? 0.28 : 0.08) * h;
+            const amp = 0.28 * h;
             for (let x = 0; x <= w; x += step) {
               const t = (x / w) * Math.PI * 4;
               const y = h * 0.5 + Math.sin(t + phase * 1.6) * amp * Math.cos(t * 0.35 - phase * 0.7);
               if (x === 0) eqCtx.moveTo(x, y);
               else eqCtx.lineTo(x, y);
             }
+          } else {
+            eqCtx.moveTo(0, h * 0.5);
+            eqCtx.lineTo(w, h * 0.5);
           }
           eqCtx.strokeStyle = eqC1;
           eqCtx.lineWidth = 2 * dpr;
           eqCtx.stroke();
         }
 
-        eqRafId = requestAnimationFrame(animateEq);
+        if (liveAudio.active || anyLoading || stillSettling) {
+          eqRafId = requestAnimationFrame(animateEq);
+        }
       }
 
       function ensureHeroEqLoop() {

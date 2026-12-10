@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use super::controller::{BrowserController, SIDEBAR_URL, TOOLBAR_URL};
 use super::handlers::{ChromeRole, ChromeUiClient};
+use crate::ui::{APP_ICON_64_PNG, APP_ICON_128_PNG};
 
 pub const TOOLBAR_HEIGHT: i32 = 48;
 pub const INITIAL_WINDOW_WIDTH: i32 = 1280;
@@ -12,6 +13,15 @@ pub const INITIAL_WINDOW_HEIGHT: i32 = 780;
 
 /// ARGB background color `#111318` matching Rowser's dark chrome theme.
 pub const CHROME_BG_COLOR: u32 = 0xFF11_1318;
+
+fn apply_rowser_window_icon(window: &Window) {
+    if let Some(mut img) = image_create() {
+        let _ = img.add_png(1.0, Some(APP_ICON_64_PNG));
+        let _ = img.add_png(2.0, Some(APP_ICON_128_PNG));
+        window.set_window_icon(Some(&mut img));
+        window.set_window_app_icon(Some(&mut img));
+    }
+}
 
 wrap_panel_delegate! {
     pub struct EmptyPanelDelegate {}
@@ -199,6 +209,7 @@ wrap_window_delegate! {
             let Some(window) = window else { return };
             let title = CefString::from(self.title.as_str());
             window.set_title(Some(&title));
+            apply_rowser_window_icon(window);
             window.set_background_color(CHROME_BG_COLOR);
             let _ = window.set_to_fill_layout();
 
@@ -272,6 +283,7 @@ wrap_window_delegate! {
 
             let title = CefString::from("Rowser");
             window.set_title(Some(&title));
+            apply_rowser_window_icon(window);
             window.set_background_color(CHROME_BG_COLOR);
 
             let (sidebar_width_atomic, sidebar_collapsed_atomic, initial_collapsed) = {

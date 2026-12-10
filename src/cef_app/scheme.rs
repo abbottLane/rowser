@@ -59,12 +59,12 @@ wrap_scheme_handler_factory! {
                 match ui::resolve_asset(&path) {
                     Some((mime, content)) => {
                         // Embedded binary assets are immutable for the lifetime of the process.
-                        let cc = if mime == "text/css" {
+                        let cc = if mime == "text/css" || mime.starts_with("image/") {
                             "public, max-age=31536000, immutable"
                         } else {
                             "public, max-age=3600"
                         };
-                        (200, mime, cc, Cow::Borrowed(content.as_bytes()))
+                        (200, mime, cc, Cow::Borrowed(content))
                     }
                     None => (
                         404,

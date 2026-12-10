@@ -220,6 +220,7 @@ pub const JS_ENTER_PIP_VIDEO_FOCUS: &str = r#"(function(){
 
     var css = [
       'html, body { overflow: hidden !important; background: #000 !important; }',
+      '#cinematics, #cinematics-container { visibility: hidden !important; }',
       '[data-rowser-pip-ancestor="1"] {',
       '  position: static !important; overflow: visible !important; contain: none !important;',
       '  clip: auto !important; clip-path: none !important; transform: none !important;',
@@ -241,7 +242,6 @@ pub const JS_ENTER_PIP_VIDEO_FOCUS: &str = r#"(function(){
     style.id = '__rowser_pip_style__';
     style.textContent = css;
     (document.head || document.documentElement).appendChild(style);
-    try { window.dispatchEvent(new Event('resize')); } catch (_) {}
     return "1";
   } catch (_) {
     return "0";
@@ -255,7 +255,6 @@ pub const JS_EXIT_PIP_VIDEO_FOCUS: &str = r#"(function(){
     if (existing) existing.remove();
     document.querySelectorAll('[data-rowser-pip-video]').forEach(function(el){ el.removeAttribute('data-rowser-pip-video'); });
     document.querySelectorAll('[data-rowser-pip-ancestor]').forEach(function(el){ el.removeAttribute('data-rowser-pip-ancestor'); });
-    try { window.dispatchEvent(new Event('resize')); } catch (_) {}
   } catch (_) {}
 })()"#;
 

@@ -1313,7 +1313,7 @@ impl BrowserController {
         tab_id: &str,
         playing: bool,
     ) {
-        let (should_auto_pip, browser_to_hide) = {
+        let (should_auto_pip, hide_target) = {
             let ctrl = this.lock().expect("controller lock poisoned");
             let is_still_inactive = ctrl.visible_tab_id.as_deref() != Some(tab_id);
             let already_pip = ctrl
@@ -1323,11 +1323,11 @@ impl BrowserController {
             if playing && ctrl.store.state.auto_pip && is_still_inactive && !already_pip {
                 (true, None)
             } else if is_still_inactive && !already_pip {
-                let b = ctrl
+                let target = ctrl
                     .live_tabs
                     .get(tab_id)
-                    .and_then(|lt| lt.browser.clone());
-                (false, b)
+                    .map(|lt| (lt.browser_view.clone(), lt.browser.clone()));
+                (false, target)
             } else {
                 (false, None)
             }
@@ -1335,11 +1335,14 @@ impl BrowserController {
 
         if should_auto_pip {
             Self::enter_pip_on_ui(this, tab_id, false);
-        } else if let Some(b) = browser_to_hide
-            && let Some(host) = b.host()
-        {
-            // Non-video background tab: suspend compositor & throttle background timers.
-            host.was_hidden(1);
+        } else if let Some((bv, b_opt)) = hide_target {
+            // Non-video background tab: hide view & suspend compositor.
+            bv.set_visible(0);
+            if let Some(b) = b_opt.or_else(|| bv.browser())
+                && let Some(host) = b.host()
+            {
+                host.was_hidden(1);
+            }
         }
     }
 
@@ -1613,8 +1616,18 @@ impl BrowserController {
         if let (Some(panel), Some(bv)) = (main_content_panel, tab_bv) {
             let mut view = View::from(&bv);
             panel.add_child_view(Some(&mut view));
+            let ps = panel.size();
+            if ps.width > 0 && ps.height > 0 {
+                bv.set_bounds(Some(&Rect {
+                    x: 0,
+                    y: 0,
+                    width: ps.width,
+                    height: ps.height,
+                }));
+            }
+            panel.invalidate_layout();
+            panel.layout();
             if activate_tab {
-                panel.layout();
                 Self::show_or_spawn_tab_on_ui(this, &pip.tab_id, true);
             } else {
                 bv.set_visible(0);
@@ -1623,7 +1636,6 @@ impl BrowserController {
                 {
                     host.was_hidden(1);
                 }
-                panel.layout();
             }
         }
     }
@@ -1803,27 +1815,47 @@ impl BrowserController {
         };
 
         if let Some((prev_id, prev_bv, prev_browser)) = prev_visible {
-            prev_bv.set_visible(0);
             let b_opt = prev_browser.or_else(|| prev_bv.browser());
             if prev_should_probe && let Some(b) = b_opt.as_ref() {
-                // Sub-millisecond renderer video probe: if playing, auto-pops into Window-in-Window;
-                // otherwise the probe reply immediately suspends it with was_hidden(1).
+                // Keep prev_bv visible underneath target_bv for the ~1ms probe so Chromium
+                // does not auto-pause muted <video> elements before MSG_PROBE_VIDEO runs;
+                // handle_video_probe_result_on_ui hides it if no video is playing.
                 send_renderer_signal(b, MSG_PROBE_VIDEO, Some(&prev_id));
-            } else if let Some(b) = b_opt
-                && let Some(host) = b.host()
-            {
-                host.was_hidden(1);
+            } else {
+                prev_bv.set_visible(0);
+                if let Some(b) = b_opt
+                    && let Some(host) = b.host()
+                {
+                    host.was_hidden(1);
+                }
             }
         }
 
         let (target_bv, need_layout) = if let Some(bv) = existing_bv {
+            let mut needs = false;
+            if let Some(panel) = &content_panel {
+                let mut view = View::from(&bv);
+                panel.reorder_child_view(Some(&mut view), -1);
+                let ps = panel.size();
+                let bs = bv.size();
+                if ps.width > 0 && ps.height > 0 && (bs.width != ps.width || bs.height != ps.height)
+                {
+                    bv.set_bounds(Some(&Rect {
+                        x: 0,
+                        y: 0,
+                        width: ps.width,
+                        height: ps.height,
+                    }));
+                    needs = true;
+                }
+            }
             bv.set_visible(1);
             if let Some(b) = existing_browser.or_else(|| bv.browser())
                 && let Some(host) = b.host()
             {
                 host.was_hidden(0);
             }
-            (bv, false)
+            (bv, needs)
         } else {
             let Some(panel) = content_panel.clone() else {
                 return;
