@@ -102,6 +102,16 @@ pub struct Tab {
     pub pinned: bool,
     #[serde(default)]
     pub order: usize,
+    /// User-chosen sidebar display name; `None` shows the live page title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_title: Option<String>,
+}
+
+impl Tab {
+    /// The name shown in Rowser's UI: the user's custom name if set, else the page title.
+    pub fn display_title(&self) -> &str {
+        self.custom_title.as_deref().unwrap_or(&self.title)
+    }
 }
 
 /// Persisted workspace state written to `workspace.json`.
@@ -206,6 +216,12 @@ pub enum UiCommand {
     },
     DuplicateTab {
         tab_id: String,
+    },
+    /// Sets a tab's display name; a blank `name` restores the page title.
+    RenameTab {
+        tab_id: String,
+        #[serde(default)]
+        name: String,
     },
     ReopenClosedTab,
     PinTab {

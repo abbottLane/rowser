@@ -225,6 +225,7 @@ impl WorkspaceStore {
             folder_id: valid_folder_id.clone(),
             pinned: false,
             order: next_order,
+            custom_title: None,
         };
         self.state.tabs.push(tab);
         self.normalize_tab_container_orders(&valid_folder_id);
@@ -315,6 +316,7 @@ impl WorkspaceStore {
             folder_id: container.clone(),
             pinned: original.pinned,
             order: usize::MAX,
+            custom_title: original.custom_title,
         };
         self.state.tabs.push(duplicate);
         self.move_tab(&new_id, container, Some(orig_pos + 1));
@@ -421,6 +423,22 @@ impl WorkspaceStore {
         } else {
             trimmed.to_string()
         };
+        true
+    }
+
+    /// Sets the tab's display name. A blank name, or one identical to the page title, clears
+    /// the custom name so the sidebar follows the live page title again. Returns `true` if the
+    /// display name changed.
+    pub fn rename_tab(&mut self, tab_id: &str, name: &str) -> bool {
+        let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == tab_id) else {
+            return false;
+        };
+        let trimmed = name.trim();
+        let next = (!trimmed.is_empty() && trimmed != tab.title).then(|| trimmed.to_string());
+        if tab.custom_title == next {
+            return false;
+        }
+        tab.custom_title = next;
         true
     }
 
@@ -1488,6 +1506,54 @@ mod tests {
     }
 
     #[test]
+    fn rename_tab_sets_and_clears_custom_display_name() {
+        let mut store = WorkspaceStore::new_default();
+        let folder = store.create_folder("Links".into(), None, None);
+        let tab = store.create_tab(Some("https://example.com".into()), Some(folder.id), true);
+        assert!(store.update_tab_title(&tab.id, "Example Domain".into()));
+
+        // Custom names are trimmed and shown instead of the page title.
+        assert!(store.rename_tab(&tab.id, "  Docs  "));
+        let renamed = store.tab(&tab.id).unwrap();
+        assert_eq!(renamed.custom_title.as_deref(), Some("Docs"));
+        assert_eq!(renamed.display_title(), "Docs");
+        assert!(!store.rename_tab(&tab.id, "Docs"), "unchanged name is a no-op");
+
+        // Page title updates keep flowing underneath without replacing the custom name.
+        assert!(store.update_tab_title(&tab.id, "Example Domain (updated)".into()));
+        assert_eq!(store.tab(&tab.id).unwrap().display_title(), "Docs");
+
+        // Duplicates keep the custom name.
+        let dup = store.duplicate_tab(&tab.id).unwrap();
+        assert_eq!(dup.display_title(), "Docs");
+
+        // A blank name (or the page title itself) resets to following the page title.
+        assert!(store.rename_tab(&tab.id, "   "));
+        assert_eq!(store.tab(&tab.id).unwrap().custom_title, None);
+        assert_eq!(store.tab(&tab.id).unwrap().display_title(), "Example Domain (updated)");
+        assert!(store.rename_tab(&dup.id, "Example Domain (updated)"));
+        assert_eq!(store.tab(&dup.id).unwrap().custom_title, None);
+
+        assert!(!store.rename_tab("missing", "Nope"));
+    }
+
+    #[test]
+    fn custom_tab_title_round_trips_and_is_optional_in_json() {
+        let legacy = r#"{"id":"t1","title":"Example","url":"https://example.com"}"#;
+        let tab: Tab = serde_json::from_str(legacy).unwrap();
+        assert_eq!(tab.custom_title, None);
+        assert!(!serde_json::to_string(&tab).unwrap().contains("custom_title"));
+
+        let named = Tab { custom_title: Some("Docs".into()), ..tab };
+        let json = serde_json::to_string(&named).unwrap();
+        assert_eq!(serde_json::from_str::<Tab>(&json).unwrap(), named);
+
+        let cmd: crate::model::UiCommand =
+            serde_json::from_str(r#"{"type":"rename_tab","tab_id":"t1","name":"Docs"}"#).unwrap();
+        assert_eq!(cmd, crate::model::UiCommand::RenameTab { tab_id: "t1".into(), name: "Docs".into() });
+    }
+
+    #[test]
     fn from_state_sanitizes_dangling_refs_cycles_width_and_missing_tabs() {
         let broken = WorkspaceState {
             schema_version: 99,
@@ -1525,6 +1591,7 @@ mod tests {
                 folder_id: Some("does_not_exist".into()),
                 pinned: false,
                 order: 42,
+                custom_title: None,
             }],
             active_tab_id: Some("missing_tab".into()),
             sidebar_collapsed: false,
