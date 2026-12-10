@@ -278,7 +278,11 @@ pub enum UiCommand {
     SetSidebarWidth {
         width: i32,
     },
-    OpenDevtools,
+    /// Opens DevTools for `tab_id`, or the active tab when omitted.
+    OpenDevtools {
+        #[serde(default)]
+        tab_id: Option<String>,
+    },
     FocusOmnibox,
     SetSkin {
         skin: String,

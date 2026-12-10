@@ -1021,22 +1021,27 @@ impl BrowserController {
                 Self::sync_ui_on_ui(this, false);
             }
 
-            UiCommand::OpenDevtools => {
-                let (port, active_url, active_title) = {
+            UiCommand::OpenDevtools { tab_id } => {
+                let (port, active_url, page_title, active_title) = {
                     let ctrl = this.lock().expect("controller lock poisoned");
-                    let tab = ctrl.store.active_tab();
+                    let tab = tab_id
+                        .as_deref()
+                        .and_then(|id| ctrl.store.tab(id))
+                        .or_else(|| ctrl.store.active_tab());
                     (
                         ctrl.devtools_port,
                         tab.map(|t| t.url.clone()).unwrap_or_default(),
                         tab.map(|t| t.title.clone()).unwrap_or_default(),
+                        tab.map(|t| t.display_title().to_string()).unwrap_or_default(),
                     )
                 };
                 // Resolve exact inspector target URL off the UI thread so the browser never
                 // stalls or triggers CEF's Wayland Alloy ChromeBrowserWidget::Init crash.
                 let this_clone = this.clone();
                 std::thread::spawn(move || {
-                    let inspector_url = resolve_devtools_inspector_url(port, &active_url)
-                        .unwrap_or_else(|| format!("http://127.0.0.1:{port}"));
+                    let inspector_url =
+                        resolve_devtools_inspector_url(port, &active_url, &page_title)
+                            .unwrap_or_else(|| format!("http://127.0.0.1:{port}"));
                     let title = if active_title.is_empty() {
                         "Rowser DevTools".to_string()
                     } else {
@@ -2244,58 +2249,112 @@ wrap_task! {
     }
 }
 
-/// Queries CEF's localhost DevTools JSON endpoint to find the exact `devtoolsFrontendUrl`
-/// for the active tab, returning `http://127.0.0.1:{port}{frontend_path}`.
-fn resolve_devtools_inspector_url(port: u16, active_url: &str) -> Option<String> {
+/// Queries CEF's localhost DevTools JSON endpoint for the tab's page target and returns a
+/// URL for Chromium's bundled DevTools frontend attached to it.
+fn resolve_devtools_inspector_url(port: u16, page_url: &str, page_title: &str) -> Option<String> {
+    let body = fetch_devtools_target_list(port)?;
+    let targets: Vec<serde_json::Value> = serde_json::from_str(&body).ok()?;
+    devtools_frontend_url_for(port, &targets, page_url, page_title)
+}
+
+/// `GET /json/list` over HTTP/1.1. Chromium's DevTools server drops HTTP/1.0 requests
+/// with an empty response, and it keeps HTTP/1.1 connections open despite
+/// `Connection: close`, so read exactly `Content-Length` bytes instead of waiting for EOF.
+fn fetch_devtools_target_list(port: u16) -> Option<String> {
     use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpStream};
     use std::time::Duration;
 
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(250)).ok()?;
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(350)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
-
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(500)).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(1500)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
     let req = format!(
-        "GET /json/list HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        "GET /json/list HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
     );
     stream.write_all(req.as_bytes()).ok()?;
 
     let mut raw = Vec::new();
-    let _ = stream.read_to_end(&mut raw);
-    let text = String::from_utf8_lossy(&raw);
-    let body = text.split_once("\r\n\r\n")?.1;
-    let targets: Vec<serde_json::Value> = serde_json::from_str(body).ok()?;
-
-    let pick_frontend = |val: &serde_json::Value| -> Option<String> {
-        let path = val.get("devtoolsFrontendUrl")?.as_str()?;
-        if path.starts_with("http://") || path.starts_with("https://") {
-            Some(path.to_string())
-        } else {
-            Some(format!("http://127.0.0.1:{port}{path}"))
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        if let Some(header_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            let headers = String::from_utf8_lossy(&raw[..header_end]).to_ascii_lowercase();
+            let content_length = headers
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:"))
+                .and_then(|v| v.trim().parse::<usize>().ok());
+            let body = &raw[header_end + 4..];
+            if content_length.is_some_and(|len| body.len() >= len) {
+                let len = content_length.unwrap_or(body.len());
+                return Some(String::from_utf8_lossy(&body[..len]).into_owned());
+            }
         }
+        match stream.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => raw.extend_from_slice(&buf[..n]),
+        }
+    }
+    let header_end = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    Some(String::from_utf8_lossy(&raw[header_end + 4..]).into_owned())
+}
+
+/// Picks the page target for `page_url` (preferring one whose title also matches, for
+/// duplicate tabs) and builds a URL for the bundled frontend served by the same DevTools
+/// server. The advertised `devtoolsFrontendUrl` points at a remote appspot frontend, which
+/// needs network access and is rejected by Chromium's WebSocket origin check.
+fn devtools_frontend_url_for(
+    port: u16,
+    targets: &[serde_json::Value],
+    page_url: &str,
+    page_title: &str,
+) -> Option<String> {
+    let field = |t: &serde_json::Value, key: &str| -> String {
+        t.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string()
     };
-
-    // 1. Exact URL match on a non-chrome page target
-    for t in &targets {
-        if t.get("type").and_then(|v| v.as_str()) == Some("page")
-            && t.get("url").and_then(|v| v.as_str()) == Some(active_url)
-            && let Some(url) = pick_frontend(t)
-        {
-            return Some(url);
-        }
+    let pages: Vec<&serde_json::Value> = targets
+        .iter()
+        .filter(|t| field(t, "type") == "page" && !field(t, "url").starts_with("rowser://ui/"))
+        .filter(|t| !field(t, "url").contains("/devtools/inspector.html"))
+        .collect();
+    let target = pages
+        .iter()
+        .find(|t| field(t, "url") == page_url && field(t, "title") == page_title)
+        .or_else(|| pages.iter().find(|t| field(t, "url") == page_url))
+        .or_else(|| pages.first())?;
+    let id = field(target, "id");
+    if id.is_empty() {
+        return None;
     }
+    Some(format!(
+        "http://127.0.0.1:{port}/devtools/inspector.html?ws=127.0.0.1:{port}/devtools/page/{id}"
+    ))
+}
 
-    // 2. Fallback: first non-UI page target (skip sidebar/toolbar/pip_bar)
-    for t in &targets {
-        let u = t.get("url").and_then(|v| v.as_str()).unwrap_or("");
-        if t.get("type").and_then(|v| v.as_str()) == Some("page")
-            && !u.starts_with("rowser://ui/")
-            && let Some(url) = pick_frontend(t)
-        {
-            return Some(url);
-        }
+#[cfg(test)]
+mod devtools_tests {
+    use super::devtools_frontend_url_for;
+
+    #[test]
+    fn picks_matching_page_target_and_uses_bundled_frontend() {
+        let targets: Vec<serde_json::Value> = serde_json::from_str(
+            r#"[
+              {"id": "UI", "type": "page", "url": "rowser://ui/sidebar.html", "title": "Rowser Sidebar"},
+              {"id": "DT", "type": "page", "url": "http://127.0.0.1:9/devtools/inspector.html?ws=x", "title": "DevTools"},
+              {"id": "A", "type": "page", "url": "https://example.com/", "title": "Example A",
+               "devtoolsFrontendUrl": "https://chrome-devtools-frontend.appspot.com/serve_rev/@x/inspector.html?ws=127.0.0.1:9/devtools/page/A"},
+              {"id": "B", "type": "page", "url": "https://example.com/", "title": "Example B"},
+              {"id": "W", "type": "service_worker", "url": "https://example.com/sw.js", "title": ""}
+            ]"#,
+        )
+        .unwrap();
+        let url = |u: &str, t: &str| devtools_frontend_url_for(9, &targets, u, t);
+        assert_eq!(
+            url("https://example.com/", "Example B").as_deref(),
+            Some("http://127.0.0.1:9/devtools/inspector.html?ws=127.0.0.1:9/devtools/page/B")
+        );
+        assert!(url("https://example.com/", "Other").unwrap().ends_with("/devtools/page/A"));
+        // Unknown URL falls back to the first web page, never Rowser UI or DevTools itself.
+        assert!(url("https://nowhere.test/", "").unwrap().ends_with("/devtools/page/A"));
+        assert_eq!(devtools_frontend_url_for(9, &targets[..2], "x", ""), None);
     }
-
-    None
 }
