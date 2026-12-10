@@ -109,10 +109,76 @@
 
     /* Recessed Winamp-Cyberpunk Omnibox Tuner */
     .omnibox-wrap {
+      position: relative;
       flex: 1;
       min-width: 160px;
       max-width: 920px;
       margin: 0 auto;
+    }
+
+    /* Camera / microphone request prompt, overlaid on the address bar. */
+    .perm-banner {
+      position: absolute;
+      inset: 0;
+      z-index: 5;
+      display: none;
+      align-items: center;
+      gap: 8px;
+      height: 32px;
+      padding: 0 4px 0 10px;
+      border-radius: 4px;
+      border: 1px solid rgba(var(--neon-primary-rgb), 0.6);
+      background: var(--chassis-inset);
+      box-shadow: 0 0 12px rgba(var(--neon-primary-rgb), 0.25), inset 0 1px 4px rgba(0, 0, 0, 0.7);
+      user-select: none;
+    }
+    .perm-banner.open {
+      display: flex;
+    }
+    .perm-banner svg {
+      width: 15px;
+      height: 15px;
+      flex-shrink: 0;
+      color: var(--neon-primary);
+    }
+    .perm-text {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      color: var(--text-primary);
+      font-size: 12.5px;
+    }
+    .perm-text strong {
+      color: var(--neon-primary);
+      font-weight: 600;
+    }
+    .perm-btn {
+      height: 24px;
+      padding: 0 12px;
+      border-radius: 3px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: transparent;
+      color: var(--text-secondary);
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .perm-btn:hover {
+      color: var(--text-primary);
+      border-color: rgba(255, 255, 255, 0.3);
+    }
+    .perm-btn.allow {
+      color: #061015;
+      background: var(--neon-primary);
+      border-color: var(--neon-primary);
+      font-weight: 600;
+    }
+    .perm-btn.allow:hover {
+      color: #061015;
+      filter: brightness(1.1);
     }
 
     .omnibox {
@@ -406,6 +472,15 @@
         />
         <span class="tuner-status" id="tuner-status">IDLE</span>
       </div>
+      <div class="perm-banner" id="perm-banner" role="alertdialog" aria-labelledby="perm-text">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="1.8" y="4.2" width="8.6" height="7.6" rx="1.4"/>
+          <path d="M10.4 7l3.8-2.2v6.4L10.4 9"/>
+        </svg>
+        <span class="perm-text" id="perm-text"></span>
+        <button type="button" class="perm-btn" id="perm-block">Block</button>
+        <button type="button" class="perm-btn allow" id="perm-allow">Allow</button>
+      </div>
     </div>
 
     <div class="right-bay">
@@ -498,6 +573,10 @@
       const elBtnNewTab = document.getElementById("btn-new-tab");
       const elBtnDevtools = document.getElementById("btn-devtools");
       const elLoadingBeam = document.getElementById("loading-beam");
+      const elPermBanner = document.getElementById("perm-banner");
+      const elPermText = document.getElementById("perm-text");
+      const elPermAllow = document.getElementById("perm-allow");
+      const elPermBlock = document.getElementById("perm-block");
 
       function flushQueue() {
         if (typeof window.__rowserSend !== "function") return false;
@@ -565,8 +644,36 @@
         }
       }
 
+      function renderPermissionPrompt() {
+        const p = state.permission_prompt;
+        const open = Boolean(p && p.tab_id === state.active_tab_id);
+        elPermBanner.classList.toggle("open", open);
+        if (!open) return;
+        let host = p.origin;
+        try {
+          host = new URL(p.origin).host || p.origin;
+        } catch (_) {}
+        const what = p.camera && p.microphone
+          ? "your camera and microphone"
+          : p.camera ? "your camera" : "your microphone";
+        elPermText.textContent = "";
+        const strong = document.createElement("strong");
+        strong.textContent = host;
+        elPermText.append(strong, " wants to use " + what);
+        elPermText.title = p.origin + " wants to use " + what;
+        elPermBanner.dataset.promptId = String(p.id);
+      }
+
+      function answerPermission(allow) {
+        const id = Number(elPermBanner.dataset.promptId);
+        if (!Number.isFinite(id)) return;
+        elPermBanner.classList.remove("open");
+        sendCmd({ type: "resolve_permission", id: id, allow: allow });
+      }
+
       function render() {
         applySkin(state.skin);
+        renderPermissionPrompt();
 
         const activeTab = getActiveTab();
         const rt = (activeTab && state.runtime && state.runtime[activeTab.id]) || {
@@ -675,6 +782,8 @@
       });
 
       elBtnDevtools.addEventListener("click", () => sendCmd({ type: "open_devtools" }));
+      elPermAllow.addEventListener("click", () => answerPermission(true));
+      elPermBlock.addEventListener("click", () => answerPermission(false));
 
       elOmniboxInput.addEventListener("focus", () => {
         requestAnimationFrame(() => elOmniboxInput.select());
@@ -720,7 +829,8 @@
           save_status: snapshot.save_status || "saved",
           skin: snapshot.skin || "neon-deck",
           auto_pip: snapshot.auto_pip !== false,
-          pip: snapshot.pip || { tab_id: null }
+          pip: snapshot.pip || { tab_id: null },
+          permission_prompt: snapshot.permission_prompt || null
         };
         render();
       };

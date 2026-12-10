@@ -178,6 +178,17 @@ pub struct TabRuntimeInfo {
     pub can_go_forward: bool,
 }
 
+/// A camera/microphone request waiting for the user's answer in the toolbar.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PermissionPrompt {
+    pub id: u64,
+    pub tab_id: String,
+    /// Requesting origin, e.g. `https://meet.google.com`.
+    pub origin: String,
+    pub camera: bool,
+    pub microphone: bool,
+}
+
 /// Complete state payload synced to the UI shell via `window.__rowserSync`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WorkspaceSnapshot {
@@ -193,6 +204,9 @@ pub struct WorkspaceSnapshot {
     pub search_engine_template: String,
     pub auto_pip: bool,
     pub pip: PipState,
+    /// Pending camera/microphone request for the active tab, if any.
+    #[serde(default)]
+    pub permission_prompt: Option<PermissionPrompt>,
 }
 
 /// Commands dispatched from the chrome UI webview to the Rust browser controller.
@@ -277,6 +291,11 @@ pub enum UiCommand {
     ToggleSidebar,
     SetSidebarWidth {
         width: i32,
+    },
+    /// Answers the toolbar's camera/microphone prompt `id`.
+    ResolvePermission {
+        id: u64,
+        allow: bool,
     },
     /// Opens DevTools for `tab_id`, or the active tab when omitted.
     OpenDevtools {

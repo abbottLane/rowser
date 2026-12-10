@@ -2,6 +2,7 @@ use cef::*;
 use std::sync::{Arc, Mutex};
 
 use super::controller::BrowserController;
+use super::permissions::{MediaKinds, PermissionReply};
 use super::pip::MSG_VIDEO_PROBE_RESULT;
 use crate::model::UiCommand;
 
@@ -269,6 +270,13 @@ wrap_client! {
             Some(RowserKeyboardHandler::new(self.controller.clone()))
         }
 
+        fn permission_handler(&self) -> Option<PermissionHandler> {
+            Some(WebTabPermissionHandler::new(
+                self.controller.clone(),
+                self.tab_id.clone(),
+            ))
+        }
+
         fn context_menu_handler(&self) -> Option<ContextMenuHandler> {
             Some(WebTabContextMenuHandler::new(
                 self.controller.clone(),
@@ -378,6 +386,20 @@ wrap_load_handler! {
                 can_go_back != 0,
                 can_go_forward != 0,
             );
+        }
+
+        fn on_load_start(
+            &self,
+            browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _transition_type: TransitionType,
+        ) {
+            // A new document replaced the page: its old camera/mic requests can't be used.
+            if let (Some(browser), Some(frame)) = (browser, frame)
+                && frame.is_main() != 0
+            {
+                BrowserController::on_tab_document_changed(&self.controller, browser.identifier());
+            }
         }
 
         fn on_load_end(
@@ -514,6 +536,84 @@ wrap_life_span_handler! {
             if let Some(browser) = browser {
                 BrowserController::on_browser_before_close(&self.controller, browser.identifier());
             }
+        }
+    }
+}
+
+// Camera/microphone requests (e.g. Google Meet). Alloy-style browsers deny these unless
+// the client handles them, so ask the user via the toolbar prompt.
+wrap_permission_handler! {
+    struct WebTabPermissionHandler {
+        controller: Arc<Mutex<BrowserController>>,
+        tab_id: String,
+    }
+
+    impl PermissionHandler {
+        fn on_request_media_access_permission(
+            &self,
+            browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            requesting_origin: Option<&CefString>,
+            requested_permissions: u32,
+            callback: Option<&mut MediaAccessCallback>,
+        ) -> ::std::os::raw::c_int {
+            let (Some(browser), Some(callback), Some(kinds)) = (
+                browser,
+                callback,
+                MediaKinds::from_media_mask(requested_permissions),
+            ) else {
+                return 0; // e.g. screen capture: keep CEF's default (deny)
+            };
+            BrowserController::handle_media_request(
+                &self.controller,
+                &self.tab_id,
+                browser.identifier(),
+                &requesting_origin.map(|o| o.to_string()).unwrap_or_default(),
+                kinds,
+                PermissionReply::Media {
+                    callback: callback.clone(),
+                    mask: requested_permissions,
+                },
+            );
+            1
+        }
+
+        fn on_show_permission_prompt(
+            &self,
+            browser: Option<&mut Browser>,
+            prompt_id: u64,
+            requesting_origin: Option<&CefString>,
+            requested_permissions: u32,
+            callback: Option<&mut PermissionPromptCallback>,
+        ) -> ::std::os::raw::c_int {
+            let (Some(browser), Some(callback), Some(kinds)) = (
+                browser,
+                callback,
+                MediaKinds::from_prompt_mask(requested_permissions),
+            ) else {
+                return 0; // non-media permissions keep CEF's default handling
+            };
+            BrowserController::handle_media_request(
+                &self.controller,
+                &self.tab_id,
+                browser.identifier(),
+                &requesting_origin.map(|o| o.to_string()).unwrap_or_default(),
+                kinds,
+                PermissionReply::Prompt {
+                    callback: callback.clone(),
+                    prompt_id,
+                },
+            );
+            1
+        }
+
+        fn on_dismiss_permission_prompt(
+            &self,
+            _browser: Option<&mut Browser>,
+            prompt_id: u64,
+            _result: PermissionRequestResult,
+        ) {
+            BrowserController::handle_permission_prompt_dismissed(&self.controller, prompt_id);
         }
     }
 }
