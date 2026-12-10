@@ -362,9 +362,13 @@ mod tests {
         );
 
         let env_home = HashMap::from([("HOME", "/home/alice")]);
+        #[cfg(target_os = "macos")]
+        let expected_home_dir = PathBuf::from("/home/alice/Library/Application Support/Rowser");
+        #[cfg(not(target_os = "macos"))]
+        let expected_home_dir = PathBuf::from("/home/alice/.local/share/rowser");
         assert_eq!(
             WorkspacePersistence::resolve_data_dir_with_env(None, lookup(&env_home)),
-            PathBuf::from("/home/alice/.local/share/rowser")
+            expected_home_dir
         );
 
         let env_empty: HashMap<&str, &str> = HashMap::new();
