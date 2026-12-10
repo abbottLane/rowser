@@ -242,6 +242,9 @@ pub const JS_ENTER_PIP_VIDEO_FOCUS: &str = r#"(function(){
     style.id = '__rowser_pip_style__';
     style.textContent = css;
     (document.head || document.documentElement).appendChild(style);
+    if (best.paused && !best.ended && best.readyState >= 2) {
+      try { best.play().catch(function(){}); } catch (_) {}
+    }
     return "1";
   } catch (_) {
     return "0";

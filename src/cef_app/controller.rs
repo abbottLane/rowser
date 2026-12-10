@@ -1316,11 +1316,13 @@ impl BrowserController {
         let (should_auto_pip, hide_target) = {
             let ctrl = this.lock().expect("controller lock poisoned");
             let is_still_inactive = ctrl.visible_tab_id.as_deref() != Some(tab_id);
+            let pip_active = ctrl.pip.is_some();
             let already_pip = ctrl
                 .pip
                 .as_ref()
                 .is_some_and(|p| p.tab_id.as_str() == tab_id);
-            if playing && ctrl.store.state.auto_pip && is_still_inactive && !already_pip {
+            // Never let Auto-PiP hijack/pause a video that is already playing in PiP.
+            if playing && ctrl.store.state.auto_pip && is_still_inactive && !pip_active {
                 (true, None)
             } else if is_still_inactive && !already_pip {
                 let target = ctrl
@@ -1772,10 +1774,13 @@ impl BrowserController {
             let tab_url = tab.url.clone();
             let tab_title = tab.title.clone();
 
+            let pip_tab_id = ctrl.pip.as_ref().map(|p| p.tab_id.as_str());
             let prev_id_opt = ctrl
                 .visible_tab_id
                 .as_ref()
-                .filter(|prev_id| prev_id.as_str() != tab_id)
+                .filter(|prev_id| {
+                    prev_id.as_str() != tab_id && Some(prev_id.as_str()) != pip_tab_id
+                })
                 .cloned();
 
             let prev = prev_id_opt.as_ref().and_then(|prev_id| {
@@ -1784,17 +1789,15 @@ impl BrowserController {
                     .map(|lt| (prev_id.clone(), lt.browser_view.clone(), lt.browser.clone()))
             });
 
-            let probe = prev_id_opt.as_ref().is_some_and(|prev_id| {
-                ctrl.store.state.auto_pip
-                    && ctrl
-                        .store
-                        .tab(prev_id)
-                        .is_some_and(|t| !t.url.starts_with("rowser://"))
-                    && ctrl
-                        .pip
-                        .as_ref()
-                        .is_none_or(|p| p.tab_id.as_str() != prev_id.as_str())
-            });
+            // Only Auto-PiP when no PiP Mini Deck is already active; never hijack an existing PiP.
+            let probe = ctrl.pip.is_none()
+                && prev_id_opt.as_ref().is_some_and(|prev_id| {
+                    ctrl.store.state.auto_pip
+                        && ctrl
+                            .store
+                            .tab(prev_id)
+                            .is_some_and(|t| !t.url.starts_with("rowser://"))
+                });
 
             let existing = ctrl
                 .live_tabs
