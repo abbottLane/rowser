@@ -381,6 +381,14 @@ mod macos_tap {
     //! device; its IOProc copies samples into a lock-free ring that the analysis thread
     //! drains into [`FftAnalyzer`]. The tap is rebuilt when the default output device
     //! changes or the audio stream stalls (e.g. headphones disconnected).
+    //!
+    //! macOS bug workaround: if any app's microphone stops while a global tap exists, that
+    //! app's *next* microphone start hangs inside coreaudiod until the tap is destroyed
+    //! (Google Meet's second getUserMedia never resolved, in Rowser and in Chrome alike).
+    //! Destroying the tap releases such a hang. So the visualizer pauses while any
+    //! microphone or camera is in use (any app, including Rowser's own calls): the tap is
+    //! torn down as soon as capture starts and recreated after capture has been idle for a
+    //! few seconds.
 
     use super::{BAND_COUNT, FFT_SIZE, FftAnalyzer, HOP_SIZE, SharedAudioState, WAVE_COUNT};
     use objc2::msg_send;
@@ -402,6 +410,13 @@ mod macos_tap {
         *const c_void,
         *mut AudioBufferList,
         *const c_void,
+        *mut c_void,
+    ) -> OSStatus;
+
+    type PropertyListener = unsafe extern "C" fn(
+        AudioObjectID,
+        u32,
+        *const PropertyAddress,
         *mut c_void,
     ) -> OSStatus;
 
@@ -446,10 +461,77 @@ mod macos_tap {
     const SYSTEM_OBJECT: AudioObjectID = 1;
     const SCOPE_GLOBAL: u32 = fourcc(b"glob");
     const DEFAULT_OUTPUT_DEVICE: u32 = fourcc(b"dOut");
-    const DEVICE_UID: u32 = fourcc(b"uid ");
+    const HARDWARE_DEVICES: u32 = fourcc(b"dev#");
+    const DEVICE_STREAMS: u32 = fourcc(b"stm#");
+    const DEVICE_RUNNING_SOMEWHERE: u32 = fourcc(b"gone");
+    const SCOPE_INPUT: u32 = fourcc(b"inpt");
     const TAP_FORMAT: u32 = fourcc(b"tfmt");
     const FORMAT_LINEAR_PCM: u32 = fourcc(b"lpcm");
     const FORMAT_FLAG_FLOAT: u32 = 1;
+
+    // CoreMediaIO (cameras) uses the same object/property model as the CoreAudio HAL.
+    #[link(name = "CoreMediaIO", kind = "framework")]
+    unsafe extern "C" {
+        fn CMIOObjectGetPropertyDataSize(
+            object: u32,
+            address: *const PropertyAddress,
+            qualifier_size: u32,
+            qualifier: *const c_void,
+            data_size: *mut u32,
+        ) -> OSStatus;
+        fn CMIOObjectGetPropertyData(
+            object: u32,
+            address: *const PropertyAddress,
+            qualifier_size: u32,
+            qualifier: *const c_void,
+            data_size: u32,
+            data_used: *mut u32,
+            data: *mut c_void,
+        ) -> OSStatus;
+    }
+
+    /// True if any process is using a camera.
+    fn camera_running() -> bool {
+        let all = PropertyAddress { selector: HARDWARE_DEVICES, scope: SCOPE_GLOBAL, element: 0 };
+        let mut size = 0u32;
+        if unsafe { CMIOObjectGetPropertyDataSize(SYSTEM_OBJECT, &all, 0, std::ptr::null(), &mut size) } != 0 {
+            return false;
+        }
+        let mut ids = vec![0u32; size as usize / 4];
+        let mut used = 0u32;
+        if unsafe {
+            CMIOObjectGetPropertyData(
+                SYSTEM_OBJECT,
+                &all,
+                0,
+                std::ptr::null(),
+                size,
+                &mut used,
+                ids.as_mut_ptr().cast(),
+            )
+        } != 0
+        {
+            return false;
+        }
+        ids.truncate(used as usize / 4);
+        let running = PropertyAddress { selector: DEVICE_RUNNING_SOMEWHERE, scope: SCOPE_GLOBAL, element: 0 };
+        ids.iter().any(|&id| {
+            let mut on = 0u32;
+            let mut used = 0u32;
+            let status = unsafe {
+                CMIOObjectGetPropertyData(
+                    id,
+                    &running,
+                    0,
+                    std::ptr::null(),
+                    4,
+                    &mut used,
+                    (&mut on as *mut u32).cast(),
+                )
+            };
+            status == 0 && on != 0
+        })
+    }
 
     #[link(name = "CoreAudio", kind = "framework")]
     unsafe extern "C" {
@@ -460,6 +542,25 @@ mod macos_tap {
             qualifier: *const c_void,
             data_size: *mut u32,
             data: *mut c_void,
+        ) -> OSStatus;
+        fn AudioObjectGetPropertyDataSize(
+            object: AudioObjectID,
+            address: *const PropertyAddress,
+            qualifier_size: u32,
+            qualifier: *const c_void,
+            data_size: *mut u32,
+        ) -> OSStatus;
+        fn AudioObjectAddPropertyListener(
+            object: AudioObjectID,
+            address: *const PropertyAddress,
+            listener: PropertyListener,
+            client_data: *mut c_void,
+        ) -> OSStatus;
+        fn AudioObjectRemovePropertyListener(
+            object: AudioObjectID,
+            address: *const PropertyAddress,
+            listener: PropertyListener,
+            client_data: *mut c_void,
         ) -> OSStatus;
         fn AudioHardwareCreateAggregateDevice(
             description: *const AnyObject,
@@ -528,11 +629,106 @@ mod macos_tap {
         (device != 0).then_some(device)
     }
 
-    fn device_uid(device: AudioObjectID) -> Option<Retained<NSString>> {
-        let mut uid: *mut NSString = std::ptr::null_mut();
-        get_property(device, DEVICE_UID, &mut uid).ok()?;
-        // The HAL returns a +1 CFStringRef (toll-free bridged to NSString).
-        unsafe { Retained::from_raw(uid) }
+    /// Every device that has input streams (microphones, interfaces, virtual inputs).
+    fn input_devices() -> Vec<AudioObjectID> {
+        let all = PropertyAddress { selector: HARDWARE_DEVICES, scope: SCOPE_GLOBAL, element: 0 };
+        let mut size = 0u32;
+        let status = unsafe {
+            AudioObjectGetPropertyDataSize(SYSTEM_OBJECT, &all, 0, std::ptr::null(), &mut size)
+        };
+        if status != 0 || size == 0 {
+            return Vec::new();
+        }
+        let mut ids = vec![0 as AudioObjectID; size as usize / std::mem::size_of::<AudioObjectID>()];
+        let status = unsafe {
+            AudioObjectGetPropertyData(
+                SYSTEM_OBJECT,
+                &all,
+                0,
+                std::ptr::null(),
+                &mut size,
+                ids.as_mut_ptr().cast(),
+            )
+        };
+        if status != 0 {
+            return Vec::new();
+        }
+        ids.truncate(size as usize / std::mem::size_of::<AudioObjectID>());
+        ids.retain(|&id| {
+            let streams = PropertyAddress { selector: DEVICE_STREAMS, scope: SCOPE_INPUT, element: 0 };
+            let mut bytes = 0u32;
+            let status = unsafe {
+                AudioObjectGetPropertyDataSize(id, &streams, 0, std::ptr::null(), &mut bytes)
+            };
+            status == 0 && bytes > 0
+        });
+        ids
+    }
+
+    /// Watches input devices' "running somewhere" flags (any process using a microphone).
+    struct InputActivityWatcher {
+        devices: Vec<AudioObjectID>,
+        changed: *const AtomicBool,
+    }
+
+    unsafe extern "C" fn on_input_activity(
+        _object: AudioObjectID,
+        _count: u32,
+        _addresses: *const PropertyAddress,
+        client_data: *mut c_void,
+    ) -> OSStatus {
+        unsafe { &*(client_data as *const AtomicBool) }.store(true, Ordering::Release);
+        0
+    }
+
+    impl InputActivityWatcher {
+        fn new() -> Self {
+            let changed = Arc::into_raw(Arc::new(AtomicBool::new(false)));
+            let address = Self::address();
+            let devices = input_devices()
+                .into_iter()
+                .filter(|&id| unsafe {
+                    AudioObjectAddPropertyListener(id, &address, on_input_activity, changed as *mut c_void)
+                        == 0
+                })
+                .collect();
+            Self { devices, changed }
+        }
+
+        fn address() -> PropertyAddress {
+            PropertyAddress { selector: DEVICE_RUNNING_SOMEWHERE, scope: SCOPE_GLOBAL, element: 0 }
+        }
+
+        /// True if any input device changed running state since the last call.
+        fn take_changed(&self) -> bool {
+            unsafe { &*self.changed }.swap(false, Ordering::AcqRel)
+        }
+
+        /// True if any process is using a microphone or a camera.
+        fn capture_active(&self) -> bool {
+            self.devices.iter().any(|&id| {
+                let mut running = 0u32;
+                get_property(id, DEVICE_RUNNING_SOMEWHERE, &mut running).is_ok() && running != 0
+            }) || camera_running()
+        }
+    }
+
+    impl Drop for InputActivityWatcher {
+        fn drop(&mut self) {
+            let address = Self::address();
+            for &id in &self.devices {
+                unsafe {
+                    AudioObjectRemovePropertyListener(
+                        id,
+                        &address,
+                        on_input_activity,
+                        self.changed as *mut c_void,
+                    );
+                }
+            }
+            // Listeners are removed, so the HAL no longer references the flag.
+            drop(unsafe { Arc::from_raw(self.changed) });
+        }
     }
 
     /// Single-producer (IOProc) / single-consumer (analysis thread) sample ring.
@@ -673,7 +869,7 @@ mod macos_tap {
                 let aggregate_uid = key(&format!("io.rowser.visualizer.{}", tap_uid));
                 let name = key("Rowser Visualizer Tap");
 
-                let mut keys: Vec<Retained<NSString>> = vec![
+                let keys: Vec<Retained<NSString>> = vec![
                     key("name"),
                     key("uid"),
                     key("private"),
@@ -681,7 +877,7 @@ mod macos_tap {
                     key("tapautostart"),
                     key("taps"),
                 ];
-                let mut values: Vec<Retained<AnyObject>> = vec![
+                let values: Vec<Retained<AnyObject>> = vec![
                     Retained::into_super(Retained::into_super(name)),
                     Retained::into_super(Retained::into_super(aggregate_uid)),
                     Retained::into_super(Retained::into_super(Retained::into_super(yes.clone()))),
@@ -689,21 +885,10 @@ mod macos_tap {
                     Retained::into_super(Retained::into_super(Retained::into_super(yes))),
                     Retained::into_super(Retained::into_super(taps)),
                 ];
-                // Clock the aggregate from the current output device, like Apple's tap samples.
-                if let Some(output_uid) = session.output_device.and_then(device_uid) {
-                    let sub = NSDictionary::<NSString, AnyObject>::from_slices(
-                        &[&*key("uid")],
-                        &[&*output_uid],
-                    );
-                    keys.push(key("master"));
-                    values.push(Retained::into_super(Retained::into_super(output_uid)));
-                    keys.push(key("subdevices"));
-                    values.push(Retained::into_super(Retained::into_super(NSArray::<
-                        AnyObject,
-                    >::from_slice(
-                        &[&*sub]
-                    ))));
-                }
+                // Tap-only aggregate. Adding the output device as a (clock) sub-device kept that
+                // hardware's IO running inside our aggregate, which made other apps' microphone
+                // restarts hang in coreaudiod (e.g. the second getUserMedia in Google Meet, in
+                // Rowser and in Chrome alike) for as long as Rowser was open.
                 let key_refs: Vec<&NSString> = keys.iter().map(|k| &**k).collect();
                 let value_refs: Vec<&AnyObject> = values.iter().map(|v| &**v).collect();
                 let description =
@@ -786,6 +971,11 @@ mod macos_tap {
         }
         let mut last_error = String::new();
         while !stop.load(Ordering::Acquire) {
+            let watcher = InputActivityWatcher::new();
+            if !wait_for_idle_capture(&watcher, &stop) {
+                break;
+            }
+            watcher.take_changed();
             let session = match TapSession::start() {
                 Ok(s) => s,
                 Err(err) => {
@@ -798,16 +988,38 @@ mod macos_tap {
                 }
             };
             last_error.clear();
-            run_session(&session, &state, &stop);
+            run_session(&session, &state, &stop, &watcher);
             drop(session);
             clear(&state);
             sleep_unless_stopped(&stop, Duration::from_millis(500));
         }
     }
 
-    /// Drains the ring into the analyzer until stopped, the output device changes, or the
-    /// stream stalls after having run (device unplugged / audio server restart).
-    fn run_session(session: &TapSession, state: &Mutex<SharedAudioState>, stop: &AtomicBool) {
+    /// Waits until no microphone or camera has been in use for a few seconds.
+    /// Returns `false` if Rowser is shutting down.
+    fn wait_for_idle_capture(watcher: &InputActivityWatcher, stop: &AtomicBool) -> bool {
+        const SETTLE: Duration = Duration::from_secs(3);
+        let mut idle_since: Option<Instant> = None;
+        while !stop.load(Ordering::Acquire) {
+            if watcher.take_changed() || watcher.capture_active() {
+                idle_since = None;
+            } else if idle_since.get_or_insert_with(Instant::now).elapsed() >= SETTLE {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        false
+    }
+
+    /// Drains the ring into the analyzer until stopped, a microphone or camera starts
+    /// being used, the output device changes, or the stream stalls after having run
+    /// (device unplugged / audio server restart).
+    fn run_session(
+        session: &TapSession,
+        state: &Mutex<SharedAudioState>,
+        stop: &AtomicBool,
+        inputs: &InputActivityWatcher,
+    ) {
         let ring = session.ring();
         let mut analyzer = FftAnalyzer::with_sample_rate(session.sample_rate);
         let mut window = [0.0f32; FFT_SIZE];
@@ -815,6 +1027,7 @@ mod macos_tap {
         let mut last_callbacks = 0u64;
         let mut last_progress = Instant::now();
         let mut last_device_check = Instant::now();
+        let mut last_input_check = Instant::now();
 
         while !stop.load(Ordering::Acquire) {
             let written = ring.written.load(Ordering::Acquire);
@@ -836,6 +1049,16 @@ mod macos_tap {
                 }
             }
 
+            // Pause for any mic/camera use. Poll every 50 ms too: listener callbacks arrive
+            // late, via the main thread's run loop, which is busy running CEF.
+            if inputs.take_changed()
+                || (last_input_check.elapsed() >= Duration::from_millis(50) && {
+                    last_input_check = Instant::now();
+                    inputs.capture_active()
+                })
+            {
+                return;
+            }
             let callbacks = ring.callbacks.load(Ordering::Relaxed);
             if callbacks != last_callbacks {
                 last_callbacks = callbacks;
