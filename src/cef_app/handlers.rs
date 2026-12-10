@@ -107,7 +107,7 @@ fn handle_global_shortcut(
         return true;
     }
     if (!ctrl && !alt && !shift && key == VK_F12) || (ctrl && !alt && shift && key == VK_I) {
-        BrowserController::post_command(controller, UiCommand::OpenDevtools);
+        BrowserController::post_command(controller, UiCommand::OpenDevtools { tab_id: None });
         return true;
     }
     if !ctrl && alt && !shift && key == VK_LEFT {
@@ -267,6 +267,13 @@ wrap_client! {
 
         fn keyboard_handler(&self) -> Option<KeyboardHandler> {
             Some(RowserKeyboardHandler::new(self.controller.clone()))
+        }
+
+        fn context_menu_handler(&self) -> Option<ContextMenuHandler> {
+            Some(WebTabContextMenuHandler::new(
+                self.controller.clone(),
+                self.tab_id.clone(),
+            ))
         }
 
         fn on_process_message_received(
@@ -507,6 +514,55 @@ wrap_life_span_handler! {
             if let Some(browser) = browser {
                 BrowserController::on_browser_before_close(&self.controller, browser.identifier());
             }
+        }
+    }
+}
+
+/// Context-menu command id for "Inspect" (user ids start at MENU_ID_USER_FIRST).
+const MENU_ID_INSPECT: i32 = sys::cef_menu_id_t::MENU_ID_USER_FIRST as i32 + 1;
+
+// Adds "Inspect" to every web page's right-click menu, opening DevTools (Elements,
+// Console, Network, ...) for the tab that was right-clicked.
+wrap_context_menu_handler! {
+    struct WebTabContextMenuHandler {
+        controller: Arc<Mutex<BrowserController>>,
+        tab_id: String,
+    }
+
+    impl ContextMenuHandler {
+        fn on_before_context_menu(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _params: Option<&mut ContextMenuParams>,
+            model: Option<&mut MenuModel>,
+        ) {
+            let Some(model) = model else { return };
+            if model.count() > 0 {
+                model.add_separator();
+            }
+            let label = CefString::from("Inspect");
+            model.add_item(MENU_ID_INSPECT, Some(&label));
+        }
+
+        fn on_context_menu_command(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _params: Option<&mut ContextMenuParams>,
+            command_id: ::std::os::raw::c_int,
+            _event_flags: EventFlags,
+        ) -> ::std::os::raw::c_int {
+            if command_id != MENU_ID_INSPECT {
+                return 0;
+            }
+            BrowserController::post_command(
+                &self.controller,
+                UiCommand::OpenDevtools {
+                    tab_id: Some(self.tab_id.clone()),
+                },
+            );
+            1
         }
     }
 }
