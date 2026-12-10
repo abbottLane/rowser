@@ -153,4 +153,12 @@ for suffix in "Helper" "Helper (GPU)" "Helper (Renderer)" "Helper (Plugin)" "Hel
     write_plist "$helper_app/Contents/Info.plist" "$helper_name" "$helper_name" "$helper_id" "1" ""
 done
 
+# The linker's ad-hoc signature on the copied binaries doesn't cover the bundle's
+# Info.plist/resources, so re-sign the assembled bundle (ad-hoc by default) or
+# Finder/Dock launches may be rejected. Set ROWSER_CODESIGN_IDENTITY to use a real identity.
+if command -v codesign >/dev/null 2>&1; then
+    codesign --force --deep --sign "${ROWSER_CODESIGN_IDENTITY:--}" "$APP_BUNDLE"
+    codesign --verify --deep --strict "$APP_BUNDLE"
+fi
+
 echo "[rowser] Packaged macOS app bundle at: $APP_BUNDLE"
