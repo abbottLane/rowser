@@ -500,6 +500,42 @@ impl BrowserController {
         }
     }
 
+    /// Called from `LifeSpanHandler::do_close`. Returns `true` when closing an individual
+    /// tab or PiP bar (not shutting down Rowser) so CEF does not close the main OS window.
+    pub fn handle_browser_do_close(this: &Arc<Mutex<Self>>, browser_id: i32) -> bool {
+        let is_closing = {
+            let ctrl = this.lock().expect("controller lock poisoned");
+            ctrl.is_closing
+        };
+        if is_closing {
+            return false;
+        }
+        let mut task = FinishClosingBrowserTask::new(this.clone(), browser_id);
+        post_task(ThreadId::UI, Some(&mut task));
+        true
+    }
+
+    fn finish_closing_browser_on_ui(this: &Arc<Mutex<Self>>, browser_id: i32) {
+        let (closing_view, content_panel, closing_overlay) = {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            let view = ctrl.closing_views.remove(&browser_id);
+            let panel = if view.is_some() {
+                ctrl.content_panel.clone()
+            } else {
+                None
+            };
+            let overlay = ctrl.closing_overlays.remove(&browser_id);
+            (view, panel, overlay)
+        };
+        if let (Some(bv), Some(panel)) = (closing_view, content_panel) {
+            let mut view = View::from(&bv);
+            panel.remove_child_view(Some(&mut view));
+        }
+        if let Some(overlay) = closing_overlay {
+            overlay.destroy();
+        }
+    }
+
     pub fn on_browser_before_close(this: &Arc<Mutex<Self>>, browser_id: i32) {
         let abandoned = {
             let mut ctrl = this.lock().expect("controller lock poisoned");
@@ -3146,6 +3182,19 @@ wrap_task! {
                 &self.tab_id,
                 self.playing,
             );
+        }
+    }
+}
+
+wrap_task! {
+    struct FinishClosingBrowserTask {
+        controller: Arc<Mutex<BrowserController>>,
+        browser_id: i32,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            BrowserController::finish_closing_browser_on_ui(&self.controller, self.browser_id);
         }
     }
 }

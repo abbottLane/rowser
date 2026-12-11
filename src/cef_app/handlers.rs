@@ -214,6 +214,19 @@ wrap_life_span_handler! {
             }
         }
 
+        fn do_close(&self, browser: Option<&mut Browser>) -> ::std::os::raw::c_int {
+            if self.role == ChromeRole::PipBar
+                && let Some(browser) = browser
+                && BrowserController::handle_browser_do_close(
+                    &self.controller,
+                    browser.identifier(),
+                )
+            {
+                return 1;
+            }
+            0
+        }
+
         fn on_before_close(&self, browser: Option<&mut Browser>) {
             if let Some(browser) = browser {
                 BrowserController::on_browser_before_close(&self.controller, browser.identifier());
@@ -562,6 +575,18 @@ wrap_life_span_handler! {
                     self.tab_id.clone(),
                     url,
                 );
+                return 1;
+            }
+            0
+        }
+
+        fn do_close(&self, browser: Option<&mut Browser>) -> ::std::os::raw::c_int {
+            if let Some(browser) = browser
+                && BrowserController::handle_browser_do_close(
+                    &self.controller,
+                    browser.identifier(),
+                )
+            {
                 return 1;
             }
             0
