@@ -18,6 +18,37 @@ use self::pip::{
 use self::scheme::{register_rowser_scheme_handler, rowser_scheme_options};
 use self::window::RowserWindowDelegate;
 
+fn merge_csv_switch(cmd: &mut CommandLine, switch_name: &str, items: &[&str]) {
+    let switch = CefString::from(switch_name);
+    let mut values: Vec<String> = if cmd.has_switch(Some(&switch)) != 0 {
+        CefString::from(&cmd.switch_value(Some(&switch)))
+            .to_string()
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let mut changed = false;
+    for item in items {
+        if !values.iter().any(|v| v == item) {
+            values.push((*item).to_string());
+            changed = true;
+        }
+    }
+
+    if changed {
+        // CEF 156 pre-populates --disable-features (e.g. GlicActorUi, LensOverlay),
+        // so merge instead of skipping when the switch is already present.
+        cmd.remove_switch(Some(&switch));
+        let merged = CefString::from(values.join(",").as_str());
+        cmd.append_switch_with_value(Some(&switch), Some(&merged));
+    }
+}
+
 wrap_app! {
     pub struct RowserApp {
         controller: Option<Arc<Mutex<BrowserController>>>,
@@ -76,31 +107,48 @@ wrap_app! {
 
             // Disable FedCm in Alloy runtime (no Chrome FedCM UI) & 3PCD so OAuth iframes work;
             // on Linux also disable incompatible Ozone-Wayland Vulkan.
-            let disable_features_switch = CefString::from("disable-features");
-            if cmd.has_switch(Some(&disable_features_switch)) == 0 {
-                #[cfg(target_os = "linux")]
-                let val = CefString::from(
-                    "Vulkan,FedCm,FedCmIdpSigninStatusEnabled,TrackingProtection3pcd",
-                );
-                #[cfg(not(target_os = "linux"))]
-                let val = CefString::from(
-                    "FedCm,FedCmIdpSigninStatusEnabled,TrackingProtection3pcd",
-                );
-                cmd.append_switch_with_value(Some(&disable_features_switch), Some(&val));
-            }
+            #[cfg(target_os = "linux")]
+            merge_csv_switch(
+                cmd,
+                "disable-features",
+                &[
+                    "Vulkan",
+                    "FedCm",
+                    "FedCmIdpSigninStatusEnabled",
+                    "TrackingProtection3pcd",
+                ],
+            );
+            #[cfg(not(target_os = "linux"))]
+            merge_csv_switch(
+                cmd,
+                "disable-features",
+                &[
+                    "FedCm",
+                    "FedCmIdpSigninStatusEnabled",
+                    "TrackingProtection3pcd",
+                ],
+            );
 
             // Enable hardware video decode, BackForwardCache (instant Back/Forward),
             // and out-of-process GPU 2D canvas rasterization.
-            let features_switch = CefString::from("enable-features");
-            if cmd.has_switch(Some(&features_switch)) == 0 {
-                #[cfg(target_os = "linux")]
-                let features_val = CefString::from(
-                    "AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,BackForwardCache,CanvasOopRasterization,VaapiVideoDecoder",
-                );
-                #[cfg(not(target_os = "linux"))]
-                let features_val = CefString::from("BackForwardCache,CanvasOopRasterization");
-                cmd.append_switch_with_value(Some(&features_switch), Some(&features_val));
-            }
+            #[cfg(target_os = "linux")]
+            merge_csv_switch(
+                cmd,
+                "enable-features",
+                &[
+                    "AcceleratedVideoDecodeLinuxGL",
+                    "AcceleratedVideoDecodeLinuxZeroCopyGL",
+                    "BackForwardCache",
+                    "CanvasOopRasterization",
+                    "VaapiVideoDecoder",
+                ],
+            );
+            #[cfg(not(target_os = "linux"))]
+            merge_csv_switch(
+                cmd,
+                "enable-features",
+                &["BackForwardCache", "CanvasOopRasterization"],
+            );
 
             // Generous 256MB HTTP disk cache for instant repeat loads
             let cache_size_switch = CefString::from("disk-cache-size");
