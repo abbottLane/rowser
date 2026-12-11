@@ -41,6 +41,7 @@ struct PipOverlay {
     bar_browser: Option<Browser>,
     overlay: Option<OverlayController>,
     popout_window: Option<Window>,
+    popout_allow_close: Option<Arc<AtomicBool>>,
     video_focus: bool,
     custom_pos: Option<Point>,
     drag_origin: Option<Point>,
@@ -370,7 +371,7 @@ impl BrowserController {
     }
 
     pub fn handle_window_close_request(this: &Arc<Mutex<Self>>) -> i32 {
-        let (browsers_to_close, overlay_to_destroy, popout_to_close) = {
+        let (browsers_to_close, overlay_to_destroy, popout_to_close, popout_allow_close) = {
             let mut ctrl = this.lock().expect("controller lock poisoned");
             let latest = ctrl.store.state.clone();
             ctrl.persist_worker.flush_blocking(&latest);
@@ -395,8 +396,10 @@ impl BrowserController {
                 }
             }
             let mut popout = None;
+            let mut popout_allow_close = None;
             let overlay = if let Some(pip) = ctrl.pip.take() {
                 popout = pip.popout_window;
+                popout_allow_close = pip.popout_allow_close;
                 if let Some(b) = pip.bar_browser {
                     let bar_id = b.identifier();
                     list.push(b);
@@ -419,9 +422,12 @@ impl BrowserController {
             if let Some(b) = &ctrl.assistant_browser {
                 list.push(b.clone());
             }
-            (list, overlay, popout)
+            (list, overlay, popout, popout_allow_close)
         };
 
+        if let Some(allow) = popout_allow_close {
+            allow.store(true, Ordering::Relaxed);
+        }
         if let Some(pop) = popout_to_close {
             pop.close();
         }
@@ -1925,6 +1931,7 @@ impl BrowserController {
                 bar_browser: bar_view.browser(),
                 overlay: Some(overlay),
                 popout_window: None,
+                popout_allow_close: None,
                 video_focus: true,
                 custom_pos: saved_custom_pos.map(|_| pos),
                 drag_origin: None,
@@ -1986,6 +1993,9 @@ impl BrowserController {
                 ov.destroy();
             }
         } else {
+            if let Some(allow) = pip.popout_allow_close {
+                allow.store(true, Ordering::Relaxed);
+            }
             if let Some(pop) = pip.popout_window {
                 let mut cv = View::from(&pip.container_panel);
                 pop.remove_child_view(Some(&mut cv));
@@ -2026,10 +2036,20 @@ impl BrowserController {
         }
     }
 
-    pub fn attach_pip_popout_window(this: &Arc<Mutex<Self>>, window: Window) {
+    pub fn attach_pip_popout_window(
+        this: &Arc<Mutex<Self>>,
+        window: Window,
+        allow_close: Arc<AtomicBool>,
+    ) {
         let mut ctrl = this.lock().expect("controller lock poisoned");
         if let Some(pip) = &mut ctrl.pip {
             pip.popout_window = Some(window);
+            pip.popout_allow_close = Some(allow_close);
+        } else {
+            // PiP exited while window was opening; close it immediately.
+            allow_close.store(true, Ordering::Relaxed);
+            drop(ctrl);
+            window.close();
         }
     }
 
@@ -2042,6 +2062,7 @@ impl BrowserController {
             Reattach {
                 main_win: Window,
                 pop: Window,
+                allow_close: Option<Arc<AtomicBool>>,
                 container: Panel,
             },
             Detach {
@@ -2065,6 +2086,7 @@ impl BrowserController {
                 Action::Reattach {
                     main_win,
                     pop,
+                    allow_close: pip.popout_allow_close.take(),
                     container: pip.container_panel.clone(),
                 }
             } else if let Some(ov) = pip.overlay.take() {
@@ -2091,8 +2113,12 @@ impl BrowserController {
             Action::Reattach {
                 main_win,
                 pop,
+                allow_close,
                 container,
             } => {
+                if let Some(allow) = allow_close {
+                    allow.store(true, Ordering::Relaxed);
+                }
                 let mut cv = View::from(&container);
                 pop.remove_child_view(Some(&mut cv));
                 pop.close();
@@ -2114,8 +2140,13 @@ impl BrowserController {
             } => {
                 overlay.set_visible(0);
                 overlay.destroy();
-                let mut delegate =
-                    PipPopoutWindowDelegate::new(this.clone(), container, initial_bounds);
+                let allow_close = Arc::new(AtomicBool::new(false));
+                let mut delegate = PipPopoutWindowDelegate::new(
+                    this.clone(),
+                    container,
+                    initial_bounds,
+                    allow_close,
+                );
                 window_create_top_level(Some(&mut delegate));
             }
         }

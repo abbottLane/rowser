@@ -32,7 +32,9 @@ Terminal=false
 Type=Application
 Categories=Network;WebBrowser;
 StartupWMClass=rowser
+MimeType=x-scheme-handler/unknown;x-scheme-handler/about;text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
 EOF
+chmod 644 "$APP_DIR/rowser.desktop"
 
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -t "$ICON_DIR" >/dev/null 2>&1 || true
