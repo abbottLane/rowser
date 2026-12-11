@@ -266,6 +266,7 @@ wrap_window_delegate! {
         controller: Arc<Mutex<BrowserController>>,
         panel: Panel,
         initial_bounds: Rect,
+        allow_close: Arc<AtomicBool>,
     }
 
     impl ViewDelegate {
@@ -300,12 +301,22 @@ wrap_window_delegate! {
             window.set_bounds(Some(&self.initial_bounds));
             window.layout();
             window.show();
-            BrowserController::attach_pip_popout_window(&self.controller, window.clone());
+            BrowserController::attach_pip_popout_window(
+                &self.controller,
+                window.clone(),
+                self.allow_close.clone(),
+            );
         }
 
         fn can_close(&self, _window: Option<&mut Window>) -> i32 {
-            // Closing the pop-out window docks the playing video back into Rowser.
-            BrowserController::post_command(&self.controller, crate::model::UiCommand::ExitPip { activate: true });
+            if self.allow_close.load(Ordering::Relaxed) {
+                return 1;
+            }
+            // Closing the pop-out window via WM docks the playing video back into Rowser.
+            BrowserController::post_command(
+                &self.controller,
+                crate::model::UiCommand::ExitPip { activate: true },
+            );
             0
         }
 
