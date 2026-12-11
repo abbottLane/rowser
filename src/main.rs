@@ -1,5 +1,6 @@
 mod audio;
 mod cef_app;
+mod github;
 #[cfg(target_os = "macos")]
 mod mac;
 mod model;

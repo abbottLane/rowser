@@ -1,0 +1,1218 @@
+<!DOCTYPE html>
+<html lang="en" data-skin="neon-deck">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>GitHub PRs</title>
+  <link rel="icon" type="image/png" href="rowser://ui/logo.png" />
+  <link rel="stylesheet" href="rowser://ui/skin.css" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      min-height: 100vh;
+      background-color: var(--page-bg);
+      color: var(--text-primary);
+      font-family: var(--font-ui);
+      font-size: 13.5px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      background-image:
+        radial-gradient(ellipse 72% 40% at 50% -10%, rgba(var(--neon-primary-rgb), 0.14), transparent 68%),
+        radial-gradient(ellipse 48% 34% at 88% 8%, rgba(var(--neon-secondary-rgb), 0.09), transparent 64%),
+        linear-gradient(rgba(var(--neon-primary-rgb), 0.024) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(var(--neon-primary-rgb), 0.024) 1px, transparent 1px);
+      background-size: 100% 100%, 100% 100%, 36px 36px, 36px 36px;
+      background-attachment: fixed;
+    }
+
+    body::-webkit-scrollbar { width: 6px; }
+    body::-webkit-scrollbar-track { background: transparent; }
+    body::-webkit-scrollbar-thumb { background: rgba(var(--neon-primary-rgb), 0.22); border-radius: 99px; }
+
+    .page {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 26px 24px 56px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    /* Hero Deck Header */
+    .gh-hero {
+      padding: 15px 18px;
+      border-radius: 7px;
+      border: 1px solid var(--border-subtle);
+      box-shadow: inset 0 1px 0 var(--bevel-light), 0 14px 36px rgba(0, 0, 0, 0.48);
+      clip-path: polygon(
+        10px 0, 100% 0, 100% calc(100% - 10px),
+        calc(100% - 10px) 100%, 0 100%, 0 10px
+      );
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .hero-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .hero-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .gh-mark {
+      width: 24px;
+      height: 24px;
+      color: var(--neon-primary);
+      filter: drop-shadow(0 0 8px rgba(var(--neon-primary-rgb), 0.45));
+      flex-shrink: 0;
+    }
+
+    .hero-title {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      font-weight: 800;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      color: var(--neon-primary);
+      text-shadow: var(--lcd-glow);
+    }
+
+    .viewer-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 9px 2px 6px;
+      border-radius: 99px;
+      border: 1px solid rgba(var(--neon-primary-rgb), 0.28);
+      background: rgba(var(--neon-primary-rgb), 0.08);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-primary);
+    }
+
+    .viewer-avatar {
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .hero-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .sync-stamp {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      letter-spacing: 0.08em;
+      color: var(--text-muted);
+      text-transform: uppercase;
+    }
+
+    .action-btn {
+      height: 28px;
+      padding: 0 11px;
+      border-radius: 5px;
+      border: 1px solid var(--border-subtle);
+      background: var(--chassis-inset-2);
+      color: var(--text-primary);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      transition: border-color var(--ease-cyber), color var(--ease-cyber), box-shadow var(--ease-cyber);
+    }
+
+    .action-btn:hover {
+      border-color: var(--neon-primary);
+      color: var(--neon-primary);
+      box-shadow: 0 0 12px rgba(var(--neon-primary-rgb), 0.22);
+    }
+
+    .action-btn svg {
+      width: 13px;
+      height: 13px;
+      flex-shrink: 0;
+    }
+
+    .action-btn.spinning svg {
+      animation: spin 750ms linear infinite;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    /* Summary Strip */
+    .stats-strip {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    @media (max-width: 680px) {
+      .stats-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+
+    .stat-cell {
+      padding: 9px 12px;
+      border-radius: 5px;
+      border: 1px solid var(--border-subtle);
+      background: var(--chassis-inset);
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .stat-label {
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+    }
+
+    .stat-val {
+      font-family: var(--font-mono);
+      font-size: 16px;
+      font-weight: 800;
+      color: var(--neon-primary);
+      text-shadow: 0 0 8px rgba(var(--neon-primary-rgb), 0.35);
+    }
+
+    .stat-val.warn {
+      color: var(--neon-secondary);
+      text-shadow: 0 0 8px rgba(var(--neon-secondary-rgb), 0.35);
+    }
+
+    .stat-val.danger {
+      color: #ff4d6d;
+      text-shadow: 0 0 8px rgba(255, 77, 109, 0.4);
+    }
+
+    .stat-val.ok {
+      color: var(--neon-ok);
+    }
+
+    /* Filter Bar */
+    .controls-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .search-box {
+      position: relative;
+      flex: 1;
+      min-width: 220px;
+    }
+
+    .search-box svg {
+      position: absolute;
+      left: 10px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 14px;
+      height: 14px;
+      color: var(--text-muted);
+      pointer-events: none;
+    }
+
+    .search-input {
+      width: 100%;
+      height: 32px;
+      padding: 0 12px 0 32px;
+      border-radius: 5px;
+      border: 1px solid var(--border-subtle);
+      background: var(--chassis-inset);
+      color: var(--text-primary);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      outline: none;
+      transition: border-color var(--ease-cyber), box-shadow var(--ease-cyber);
+    }
+
+    .search-input:focus {
+      border-color: var(--neon-primary);
+      box-shadow: 0 0 0 2px rgba(var(--neon-primary-rgb), 0.14);
+    }
+
+    .filter-chips {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+
+    .chip {
+      height: 28px;
+      padding: 0 10px;
+      border-radius: 4px;
+      border: 1px solid var(--border-subtle);
+      background: var(--chassis-inset);
+      color: var(--text-secondary);
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      cursor: pointer;
+      transition: all var(--ease-cyber);
+    }
+
+    .chip:hover {
+      border-color: var(--border-strong);
+      color: var(--text-primary);
+    }
+
+    .chip.active {
+      border-color: var(--neon-primary);
+      color: var(--neon-primary);
+      background: rgba(var(--neon-primary-rgb), 0.12);
+      box-shadow: 0 0 10px rgba(var(--neon-primary-rgb), 0.2);
+    }
+
+    /* Warning / Error Banner */
+    .notice-banner {
+      display: none;
+      padding: 12px 15px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 77, 109, 0.45);
+      background: rgba(255, 77, 109, 0.10);
+      color: #ffd5dc;
+      font-size: 12.5px;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .notice-banner.visible { display: flex; }
+
+    .notice-code {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      padding: 2px 7px;
+      border-radius: 4px;
+      background: rgba(0, 0, 0, 0.35);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: var(--neon-primary);
+    }
+
+    /* Section Header */
+    .pr-section {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .section-title-group {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+
+    .section-title {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 800;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--neon-primary);
+      text-shadow: 0 0 8px rgba(var(--neon-primary-rgb), 0.32);
+    }
+
+    .section-title.secondary {
+      color: var(--neon-secondary);
+      text-shadow: 0 0 8px rgba(var(--neon-secondary-rgb), 0.32);
+    }
+
+    .section-badge {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 1px 7px;
+      border-radius: 99px;
+      border: 1px solid rgba(var(--neon-primary-rgb), 0.35);
+      background: rgba(var(--neon-primary-rgb), 0.10);
+      color: var(--neon-primary);
+    }
+
+    .section-badge.secondary {
+      border-color: rgba(var(--neon-secondary-rgb), 0.4);
+      background: rgba(var(--neon-secondary-rgb), 0.12);
+      color: var(--neon-secondary);
+    }
+
+    .section-hint {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-muted);
+      letter-spacing: 0.06em;
+    }
+
+    /* Section Divider between My PRs and Review Queue */
+    .section-divider {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin: 6px 0;
+    }
+
+    .divider-line {
+      flex: 1;
+      height: 1px;
+      background: linear-gradient(
+        90deg,
+        transparent,
+        rgba(var(--neon-primary-rgb), 0.35) 20%,
+        rgba(var(--neon-secondary-rgb), 0.45) 80%,
+        transparent
+      );
+    }
+
+    .divider-pill {
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 800;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      padding: 2px 10px;
+      border-radius: 99px;
+      border: 1px solid var(--border-subtle);
+      background: var(--chassis-plate);
+      white-space: nowrap;
+    }
+
+    /* PR List & Cards */
+    .pr-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .pr-card {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 12px 15px 12px 18px;
+      border-radius: 6px;
+      border: 1px solid var(--border-subtle);
+      background: var(--card-bg);
+      box-shadow: inset 0 1px 0 var(--bevel-light), 0 6px 18px rgba(0, 0, 0, 0.28);
+      cursor: pointer;
+      transition: border-color var(--ease-cyber), transform var(--ease-cyber), box-shadow var(--ease-cyber);
+      text-decoration: none;
+      color: inherit;
+    }
+
+    .pr-card::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 6px;
+      bottom: 6px;
+      width: 3px;
+      border-radius: 0 3px 3px 0;
+      background: var(--pr-stripe, var(--neon-primary));
+      box-shadow: 0 0 8px var(--pr-stripe, var(--neon-primary));
+    }
+
+    .pr-card:hover {
+      border-color: rgba(var(--neon-primary-rgb), 0.55);
+      transform: translateY(-1px);
+      box-shadow: inset 0 1px 0 var(--bevel-light), 0 10px 26px rgba(0, 0, 0, 0.42), 0 0 16px rgba(var(--neon-primary-rgb), 0.12);
+    }
+
+    .pr-card.stripe-ok { --pr-stripe: #38f59a; }
+    .pr-card.stripe-fail { --pr-stripe: #ff4d6d; }
+    .pr-card.stripe-pending { --pr-stripe: #ffbe0b; }
+    .pr-card.stripe-review { --pr-stripe: var(--neon-secondary); }
+    .pr-card.stripe-draft { --pr-stripe: #64748b; }
+
+    .pr-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .pr-main {
+      min-width: 0;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .pr-repo-line {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .pr-repo {
+      color: var(--text-secondary);
+      font-weight: 600;
+    }
+
+    .pr-num {
+      color: var(--neon-primary);
+      font-weight: 700;
+    }
+
+    .pr-author-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      color: var(--text-secondary);
+    }
+
+    .pr-author-chip img {
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+    }
+
+    .pr-title {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text-primary);
+      line-height: 1.35;
+      word-break: break-word;
+    }
+
+    .pr-badges {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      flex-shrink: 0;
+      max-width: 44%;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+
+    .pill-pass {
+      color: #38f59a;
+      background: rgba(56, 245, 154, 0.11);
+      border-color: rgba(56, 245, 154, 0.36);
+    }
+
+    .pill-fail {
+      color: #ff5c7c;
+      background: rgba(255, 77, 109, 0.14);
+      border-color: rgba(255, 77, 109, 0.42);
+    }
+
+    .pill-pending {
+      color: #ffbe0b;
+      background: rgba(255, 190, 11, 0.12);
+      border-color: rgba(255, 190, 11, 0.38);
+    }
+
+    .pill-draft {
+      color: #94a3b8;
+      background: rgba(148, 163, 184, 0.12);
+      border-color: rgba(148, 163, 184, 0.3);
+    }
+
+    .pill-neutral {
+      color: var(--text-secondary);
+      background: rgba(255, 255, 255, 0.04);
+      border-color: var(--border-subtle);
+    }
+
+    .pill-requested {
+      color: #ff4da6;
+      background: rgba(255, 42, 133, 0.15);
+      border-color: rgba(255, 42, 133, 0.48);
+      box-shadow: 0 0 8px rgba(255, 42, 133, 0.18);
+    }
+
+    .pill-reviewed {
+      color: var(--neon-primary);
+      background: rgba(var(--neon-primary-rgb), 0.10);
+      border-color: rgba(var(--neon-primary-rgb), 0.35);
+    }
+
+    .pr-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-muted);
+    }
+
+    .pr-meta-left, .pr-meta-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .branch-pill {
+      max-width: 340px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      padding: 1px 6px;
+      border-radius: 3px;
+      background: var(--chassis-inset);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      color: var(--text-secondary);
+    }
+
+    .diff-add { color: #38f59a; font-weight: 700; }
+    .diff-del { color: #ff5c7c; font-weight: 700; }
+
+    /* Empty & Setup States */
+    .empty-card {
+      padding: 22px 18px;
+      border-radius: 6px;
+      border: 1px dashed var(--border-subtle);
+      background: rgba(255, 255, 255, 0.015);
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+    }
+
+    .empty-card strong {
+      color: var(--text-secondary);
+      font-size: 12px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    .setup-panel {
+      display: none;
+      padding: 28px 22px;
+      border-radius: 7px;
+      border: 1px solid var(--border-subtle);
+      background: var(--card-bg);
+      text-align: center;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .setup-panel.visible { display: flex; }
+
+    .setup-title {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 800;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--neon-primary);
+    }
+
+    .setup-desc {
+      max-width: 540px;
+      color: var(--text-secondary);
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <header class="gh-hero chassis-plate">
+      <div class="hero-top">
+        <div class="hero-left">
+          <svg class="gh-mark" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
+          </svg>
+          <span class="hero-title">GitHub // Pull Request Deck</span>
+          <span id="viewer-pill" class="viewer-pill" style="display:none"></span>
+        </div>
+        <div class="hero-actions">
+          <span id="sync-stamp" class="sync-stamp">CONNECTING...</span>
+          <button id="btn-refresh" type="button" class="action-btn">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/>
+              <path d="M13.5 2.8v2.7h-2.7"/>
+            </svg>
+            <span>Refresh</span>
+          </button>
+          <button id="btn-open-gh" type="button" class="action-btn">
+            <span>GitHub.com ↗</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="stats-strip">
+        <div class="stat-cell">
+          <span class="stat-label">My Open PRs</span>
+          <span id="stat-my" class="stat-val">0</span>
+        </div>
+        <div class="stat-cell">
+          <span class="stat-label">Review Requested</span>
+          <span id="stat-req" class="stat-val warn">0</span>
+        </div>
+        <div class="stat-cell">
+          <span class="stat-label">Reviewed Unmerged</span>
+          <span id="stat-rev" class="stat-val ok">0</span>
+        </div>
+        <div class="stat-cell">
+          <span class="stat-label">CI Failing</span>
+          <span id="stat-fail" class="stat-val danger">0</span>
+        </div>
+      </div>
+
+      <div class="controls-row">
+        <div class="search-box">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+            <circle cx="7" cy="7" r="4.5"/>
+            <path d="M10.5 10.5 13.8 13.8"/>
+          </svg>
+          <input id="filter-input" class="search-input" type="text" placeholder="Filter PRs by title, repo, branch, or author..." autocomplete="off" spellcheck="false" />
+        </div>
+        <div class="filter-chips" id="filter-chips">
+          <button type="button" class="chip active" data-filter="all">All</button>
+          <button type="button" class="chip" data-filter="attention">Needs Action</button>
+          <button type="button" class="chip" data-filter="ci-fail">CI Fail</button>
+          <button type="button" class="chip" data-filter="approved">Approved</button>
+          <button type="button" class="chip" data-filter="draft">Draft</button>
+        </div>
+      </div>
+    </header>
+
+    <div id="notice-banner" class="notice-banner">
+      <span id="notice-text"></span>
+      <button id="btn-retry-banner" type="button" class="action-btn">Retry</button>
+    </div>
+
+    <section id="setup-panel" class="setup-panel">
+      <div id="setup-title" class="setup-title">GitHub CLI Authentication Required</div>
+      <p id="setup-desc" class="setup-desc"></p>
+      <div class="notice-code">gh auth login</div>
+      <button id="btn-setup-retry" type="button" class="action-btn">Check Again</button>
+    </section>
+
+    <main id="pr-content">
+      <section class="pr-section" aria-label="My Open Pull Requests">
+        <div class="section-head">
+          <div class="section-title-group">
+            <span class="section-title">My Open Pull Requests</span>
+            <span id="my-count" class="section-badge">0</span>
+          </div>
+          <span class="section-hint">Click to open in new tab · Middle-click for background</span>
+        </div>
+        <div id="my-pr-list" class="pr-list"></div>
+      </section>
+
+      <div class="section-divider" role="separator" aria-label="Review Queue Divider">
+        <div class="divider-line"></div>
+        <span class="divider-pill">Reviews · Requested &amp; Reviewed (Unmerged)</span>
+        <div class="divider-line"></div>
+      </div>
+
+      <section class="pr-section" aria-label="Pull Requests to Review or Reviewed">
+        <div class="section-head">
+          <div class="section-title-group">
+            <span class="section-title secondary">Review Queue &amp; Reviewed Unmerged</span>
+            <span id="review-count" class="section-badge secondary">0</span>
+          </div>
+          <span class="section-hint">Requested reviews shown first</span>
+        </div>
+        <div id="review-pr-list" class="pr-list"></div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      let ghData = {
+        status: "loading",
+        viewer_login: null,
+        viewer_avatar: null,
+        my_prs: [],
+        review_prs: [],
+        last_updated_epoch: 0,
+        error_message: null,
+        refreshing: true
+      };
+
+      let searchQuery = "";
+      let activeFilter = "all";
+
+      const elViewerPill = document.getElementById("viewer-pill");
+      const elSyncStamp = document.getElementById("sync-stamp");
+      const elBtnRefresh = document.getElementById("btn-refresh");
+      const elBtnOpenGh = document.getElementById("btn-open-gh");
+      const elStatMy = document.getElementById("stat-my");
+      const elStatReq = document.getElementById("stat-req");
+      const elStatRev = document.getElementById("stat-rev");
+      const elStatFail = document.getElementById("stat-fail");
+      const elFilterInput = document.getElementById("filter-input");
+      const elFilterChips = document.getElementById("filter-chips");
+      const elNoticeBanner = document.getElementById("notice-banner");
+      const elNoticeText = document.getElementById("notice-text");
+      const elBtnRetryBanner = document.getElementById("btn-retry-banner");
+      const elSetupPanel = document.getElementById("setup-panel");
+      const elSetupTitle = document.getElementById("setup-title");
+      const elSetupDesc = document.getElementById("setup-desc");
+      const elBtnSetupRetry = document.getElementById("btn-setup-retry");
+      const elPrContent = document.getElementById("pr-content");
+      const elMyCount = document.getElementById("my-count");
+      const elReviewCount = document.getElementById("review-count");
+      const elMyList = document.getElementById("my-pr-list");
+      const elReviewList = document.getElementById("review-pr-list");
+
+      function sendCmd(cmd) {
+        if (typeof window.__rowserSend === "function") {
+          try {
+            window.__rowserSend(JSON.stringify(cmd));
+            return true;
+          } catch (err) {
+            console.error("[Rowser github] send error:", err);
+          }
+        }
+        return false;
+      }
+
+      function escapeHtml(str) {
+        return String(str || "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function safeHttpUrl(url) {
+        if (typeof url !== "string") return "";
+        const trimmed = url.trim();
+        if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) {
+          return trimmed;
+        }
+        return "";
+      }
+
+      function formatRelativeTime(isoStr) {
+        if (!isoStr) return "";
+        const ts = Date.parse(isoStr);
+        if (!Number.isFinite(ts)) return "";
+        const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+        if (diffSec < 60) return "just now";
+        const mins = Math.floor(diffSec / 60);
+        if (mins < 60) return mins + "m ago";
+        const hrs = Math.floor(mins / 60);
+        if (hrs < 24) return hrs + "h ago";
+        const days = Math.floor(hrs / 24);
+        if (days < 30) return days + "d ago";
+        const months = Math.floor(days / 30);
+        return months + "mo ago";
+      }
+
+      function formatSyncStamp() {
+        if (ghData.refreshing) return "SYNCING GITHUB...";
+        if (!ghData.last_updated_epoch) {
+          return ghData.status === "loading" ? "CONNECTING..." : "NOT SYNCED";
+        }
+        const ago = Math.max(0, Math.floor(Date.now() / 1000) - ghData.last_updated_epoch);
+        if (ago < 10) return "SYNCED JUST NOW";
+        if (ago < 60) return "SYNCED " + ago + "S AGO";
+        return "SYNCED " + Math.floor(ago / 60) + "M AGO";
+      }
+
+      function matchesFilters(pr) {
+        if (searchQuery) {
+          const hay = (
+            (pr.title || "") + " " +
+            (pr.repo || "") + " " +
+            "#" + pr.number + " " +
+            (pr.head_ref || "") + " " +
+            (pr.base_ref || "") + " " +
+            (pr.author || "")
+          ).toLowerCase();
+          if (!hay.includes(searchQuery)) return false;
+        }
+
+        if (activeFilter === "attention") {
+          const needsReview = pr.review_relation === "review_requested" || pr.review_relation === "re_requested";
+          const failing = pr.ci_state === "FAILURE" || pr.ci_state === "ERROR";
+          const changes = pr.review_decision === "CHANGES_REQUESTED";
+          const conflicts = pr.mergeable === "CONFLICTING";
+          return needsReview || failing || changes || conflicts;
+        }
+        if (activeFilter === "ci-fail") {
+          return pr.ci_state === "FAILURE" || pr.ci_state === "ERROR";
+        }
+        if (activeFilter === "approved") {
+          return pr.review_decision === "APPROVED";
+        }
+        if (activeFilter === "draft") {
+          return Boolean(pr.is_draft);
+        }
+        return true;
+      }
+
+      function ciPillHtml(ciState) {
+        switch (ciState) {
+          case "SUCCESS":
+            return '<span class="pill pill-pass">✓ CI PASS</span>';
+          case "FAILURE":
+          case "ERROR":
+            return '<span class="pill pill-fail">✕ CI FAIL</span>';
+          case "PENDING":
+          case "EXPECTED":
+            return '<span class="pill pill-pending">◌ CI PENDING</span>';
+          default:
+            return '<span class="pill pill-neutral">— NO CI</span>';
+        }
+      }
+
+      function reviewDecisionPillHtml(decision, isDraft) {
+        if (isDraft) {
+          return '<span class="pill pill-draft">✎ DRAFT</span>';
+        }
+        switch (decision) {
+          case "APPROVED":
+            return '<span class="pill pill-pass">✓ APPROVED</span>';
+          case "CHANGES_REQUESTED":
+            return '<span class="pill pill-fail">✕ CHANGES REQ</span>';
+          case "REVIEW_REQUIRED":
+            return '<span class="pill pill-pending">◎ REVIEW REQ</span>';
+          default:
+            return '<span class="pill pill-neutral">● OPEN</span>';
+        }
+      }
+
+      function relationPillHtml(pr) {
+        if (pr.review_relation === "review_requested") {
+          return '<span class="pill pill-requested">★ REVIEW REQUESTED</span>';
+        }
+        if (pr.review_relation === "re_requested") {
+          return '<span class="pill pill-requested">↻ RE-REQUESTED</span>';
+        }
+        if (pr.review_relation === "reviewed") {
+          switch (pr.my_review_state) {
+            case "APPROVED":
+              return '<span class="pill pill-pass">✓ YOU APPROVED</span>';
+            case "CHANGES_REQUESTED":
+              return '<span class="pill pill-fail">✕ YOU REQ CHANGES</span>';
+            case "COMMENTED":
+              return '<span class="pill pill-reviewed">💬 YOU COMMENTED</span>';
+            default:
+              return '<span class="pill pill-reviewed">✓ REVIEWED</span>';
+          }
+        }
+        return "";
+      }
+
+      function stripeClassFor(pr, isReviewSection) {
+        if (pr.is_draft) return "stripe-draft";
+        if (pr.ci_state === "FAILURE" || pr.ci_state === "ERROR" || pr.mergeable === "CONFLICTING" || pr.review_decision === "CHANGES_REQUESTED") {
+          return "stripe-fail";
+        }
+        if (isReviewSection && (pr.review_relation === "review_requested" || pr.review_relation === "re_requested")) {
+          return "stripe-review";
+        }
+        if (pr.review_decision === "APPROVED" && (pr.ci_state === "SUCCESS" || pr.ci_state === "NONE")) {
+          return "stripe-ok";
+        }
+        if (pr.ci_state === "PENDING" || pr.ci_state === "EXPECTED" || pr.review_decision === "REVIEW_REQUIRED") {
+          return "stripe-pending";
+        }
+        return "";
+      }
+
+      function renderPrCard(pr, isReviewSection) {
+        const href = safeHttpUrl(pr.url);
+        const stripe = stripeClassFor(pr, isReviewSection);
+        const conflictPill = pr.mergeable === "CONFLICTING"
+          ? '<span class="pill pill-fail">⚠ CONFLICTS</span>'
+          : "";
+        const avatarUrl = safeHttpUrl(pr.author_avatar);
+        const authorHtml = isReviewSection
+          ? '<span class="pr-author-chip">' +
+              (avatarUrl ? '<img src="' + escapeHtml(avatarUrl) + '" alt="" />' : '') +
+              '@' + escapeHtml(pr.author) +
+            '</span>'
+          : '';
+        const branchText = pr.head_ref && pr.base_ref
+          ? pr.head_ref + " → " + pr.base_ref
+          : (pr.head_ref || "");
+        const updatedLabel = formatRelativeTime(pr.updated_at);
+        const commentsHtml = pr.comments_count > 0
+          ? '<span>💬 ' + pr.comments_count + '</span>'
+          : '';
+
+        return (
+          '<article class="pr-card ' + stripe + '" data-pr-url="' + escapeHtml(href) + '" tabindex="0" role="link">' +
+            '<div class="pr-top">' +
+              '<div class="pr-main">' +
+                '<div class="pr-repo-line">' +
+                  '<span class="pr-repo">' + escapeHtml(pr.repo) + '</span>' +
+                  '<span class="pr-num">#' + pr.number + '</span>' +
+                  authorHtml +
+                '</div>' +
+                '<div class="pr-title">' + escapeHtml(pr.title) + '</div>' +
+              '</div>' +
+              '<div class="pr-badges">' +
+                (isReviewSection ? relationPillHtml(pr) : "") +
+                reviewDecisionPillHtml(pr.review_decision, pr.is_draft) +
+                ciPillHtml(pr.ci_state) +
+                conflictPill +
+              '</div>' +
+            '</div>' +
+            '<div class="pr-meta">' +
+              '<div class="pr-meta-left">' +
+                (branchText ? '<span class="branch-pill" title="' + escapeHtml(branchText) + '">' + escapeHtml(branchText) + '</span>' : '') +
+                '<span><span class="diff-add">+' + pr.additions + '</span> <span class="diff-del">-' + pr.deletions + '</span></span>' +
+                commentsHtml +
+              '</div>' +
+              '<div class="pr-meta-right">' +
+                (updatedLabel ? '<span>Updated ' + escapeHtml(updatedLabel) + '</span>' : '') +
+              '</div>' +
+            '</div>' +
+          '</article>'
+        );
+      }
+
+      function render() {
+        elBtnRefresh.classList.toggle("spinning", Boolean(ghData.refreshing));
+        elSyncStamp.textContent = formatSyncStamp();
+
+        if (ghData.viewer_login) {
+          const av = safeHttpUrl(ghData.viewer_avatar);
+          elViewerPill.innerHTML =
+            (av ? '<img class="viewer-avatar" src="' + escapeHtml(av) + '" alt="" />' : '') +
+            '<span>@' + escapeHtml(ghData.viewer_login) + '</span>';
+          elViewerPill.style.display = "inline-flex";
+        } else {
+          elViewerPill.style.display = "none";
+        }
+
+        const myAll = Array.isArray(ghData.my_prs) ? ghData.my_prs : [];
+        const revAll = Array.isArray(ghData.review_prs) ? ghData.review_prs : [];
+
+        const reqCount = revAll.filter(
+          (p) => p.review_relation === "review_requested" || p.review_relation === "re_requested"
+        ).length;
+        const reviewedOnlyCount = revAll.length - reqCount;
+        const failingCount = myAll.filter((p) => p.ci_state === "FAILURE" || p.ci_state === "ERROR").length;
+
+        elStatMy.textContent = String(myAll.length);
+        elStatReq.textContent = String(reqCount);
+        elStatRev.textContent = String(reviewedOnlyCount);
+        elStatFail.textContent = String(failingCount);
+
+        const isAuthSetup = ghData.status === "missing_cli" || ghData.status === "unauthenticated";
+        elSetupPanel.classList.toggle("visible", isAuthSetup);
+        elPrContent.style.display = isAuthSetup ? "none" : "flex";
+        elPrContent.style.flexDirection = "column";
+        elPrContent.style.gap = "16px";
+
+        if (isAuthSetup) {
+          elSetupTitle.textContent = ghData.status === "missing_cli"
+            ? "GitHub CLI (`gh`) Not Installed"
+            : "Sign In to GitHub CLI";
+          elSetupDesc.textContent = ghData.error_message ||
+            "Install GitHub CLI (`gh`) and run `gh auth login` in your terminal to populate your live pull requests.";
+          elNoticeBanner.classList.remove("visible");
+          return;
+        }
+
+        if (ghData.error_message) {
+          elNoticeText.textContent = ghData.error_message;
+          elNoticeBanner.classList.add("visible");
+        } else {
+          elNoticeBanner.classList.remove("visible");
+        }
+
+        if (ghData.status === "loading" && myAll.length === 0 && revAll.length === 0) {
+          elMyCount.textContent = "…";
+          elReviewCount.textContent = "…";
+          elMyList.innerHTML = '<div class="empty-card"><strong>Scanning GitHub</strong><span>Fetching your open pull requests and CI check status...</span></div>';
+          elReviewList.innerHTML = '<div class="empty-card"><strong>Scanning Review Queue</strong><span>Checking review requests and unmerged reviewed PRs...</span></div>';
+          return;
+        }
+
+        const myFiltered = myAll.filter(matchesFilters);
+        const revFiltered = revAll.filter(matchesFilters);
+
+        elMyCount.textContent = myFiltered.length === myAll.length
+          ? String(myAll.length)
+          : myFiltered.length + " / " + myAll.length;
+        elReviewCount.textContent = revFiltered.length === revAll.length
+          ? String(revAll.length)
+          : revFiltered.length + " / " + revAll.length;
+
+        if (myFiltered.length === 0) {
+          elMyList.innerHTML = myAll.length === 0
+            ? '<div class="empty-card"><strong>No Open Pull Requests</strong><span>You have no open PRs across your GitHub repositories.</span></div>'
+            : '<div class="empty-card"><strong>No Matching PRs</strong><span>Try clearing your search or status filter.</span></div>';
+        } else {
+          elMyList.innerHTML = myFiltered.map((pr) => renderPrCard(pr, false)).join("");
+        }
+
+        if (revFiltered.length === 0) {
+          elReviewList.innerHTML = revAll.length === 0
+            ? '<div class="empty-card"><strong>Review Queue Clear</strong><span>No open PRs waiting for your review or unmerged after your review.</span></div>'
+            : '<div class="empty-card"><strong>No Matching Reviews</strong><span>Try clearing your search or status filter.</span></div>';
+        } else {
+          elReviewList.innerHTML = revFiltered.map((pr) => renderPrCard(pr, true)).join("");
+        }
+      }
+
+      function openPrUrl(url, activate) {
+        const safe = safeHttpUrl(url);
+        if (!safe) return;
+        sendCmd({ type: "create_tab", url: safe, activate: activate });
+      }
+
+      elPrContent.addEventListener("click", (e) => {
+        const card = e.target.closest("[data-pr-url]");
+        if (!card) return;
+        const activate = !(e.ctrlKey || e.metaKey || e.shiftKey);
+        openPrUrl(card.getAttribute("data-pr-url"), activate);
+      });
+
+      elPrContent.addEventListener("auxclick", (e) => {
+        if (e.button !== 1) return;
+        const card = e.target.closest("[data-pr-url]");
+        if (!card) return;
+        e.preventDefault();
+        openPrUrl(card.getAttribute("data-pr-url"), false);
+      });
+
+      elPrContent.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        const card = e.target.closest("[data-pr-url]");
+        if (!card) return;
+        e.preventDefault();
+        openPrUrl(card.getAttribute("data-pr-url"), true);
+      });
+
+      elBtnRefresh.addEventListener("click", () => {
+        ghData.refreshing = true;
+        render();
+        sendCmd({ type: "github_refresh" });
+      });
+      elBtnRetryBanner.addEventListener("click", () => {
+        ghData.refreshing = true;
+        render();
+        sendCmd({ type: "github_refresh" });
+      });
+      elBtnSetupRetry.addEventListener("click", () => {
+        ghData.refreshing = true;
+        render();
+        sendCmd({ type: "github_refresh" });
+      });
+      elBtnOpenGh.addEventListener("click", () => {
+        sendCmd({ type: "create_tab", url: "https://github.com/pulls", activate: true });
+      });
+
+      elFilterInput.addEventListener("input", () => {
+        searchQuery = elFilterInput.value.trim().toLowerCase();
+        render();
+      });
+
+      elFilterChips.addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-filter]");
+        if (!btn) return;
+        activeFilter = btn.getAttribute("data-filter") || "all";
+        elFilterChips.querySelectorAll(".chip").forEach((c) => {
+          c.classList.toggle("active", c === btn);
+        });
+        render();
+      });
+
+      // Keep "SYNCED XS AGO" fresh every 15s when page is visible.
+      setInterval(() => {
+        if (!document.hidden) {
+          elSyncStamp.textContent = formatSyncStamp();
+        }
+      }, 15000);
+
+      // Sync skin cartridge from main Rowser workspace state.
+      window.__rowserSync = function (snapshot) {
+        if (snapshot && snapshot.skin) {
+          document.documentElement.setAttribute("data-skin", snapshot.skin);
+        }
+      };
+
+      // Sync GitHub PR snapshot pushed by Rust background poller.
+      window.__rowserGithubSync = function (payload) {
+        if (!payload || typeof payload !== "object") return;
+        ghData = payload;
+        render();
+      };
+
+      render();
+
+      function requestInitialSync() {
+        if (!sendCmd({ type: "request_state" })) {
+          setTimeout(requestInitialSync, 60);
+        }
+      }
+      requestInitialSync();
+    })();
+  </script>
+</body>
+</html>

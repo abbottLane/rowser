@@ -16,6 +16,10 @@ pub use store::{CloseTabResult, WorkspaceStore, normalize_url_input};
 pub const NEWTAB_URL: &str = "rowser://newtab";
 /// Internal URL for the Rowser Settings deck.
 pub const SETTINGS_URL: &str = "rowser://settings";
+/// Internal URL for the permanent GitHub Pull Requests deck.
+pub const GITHUB_URL: &str = "rowser://github";
+/// Stable tab ID for the permanent built-in GitHub PRs tab.
+pub const GITHUB_TAB_ID: &str = "tab-github-permanent";
 /// Default width of the left tab/folder sidebar in logical pixels.
 pub const DEFAULT_SIDEBAR_WIDTH: i32 = 286;
 /// Minimum allowed width of the left sidebar in logical pixels.
@@ -111,12 +115,26 @@ pub struct Tab {
     /// User-chosen sidebar display name; `None` shows the live page title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_title: Option<String>,
+    /// Permanent built-in app tab (cannot be closed, unpinned, or moved into folders).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub permanent: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 impl Tab {
     /// The name shown in Rowser's UI: the user's custom name if set, else the page title.
     pub fn display_title(&self) -> &str {
         self.custom_title.as_deref().unwrap_or(&self.title)
+    }
+
+    /// Returns `true` for built-in permanent tabs (such as the GitHub PRs deck).
+    pub fn is_permanent(&self) -> bool {
+        self.permanent
+            || self.id == GITHUB_TAB_ID
+            || self.url.trim().to_ascii_lowercase().starts_with(GITHUB_URL)
     }
 }
 
@@ -215,6 +233,9 @@ pub struct WorkspaceSnapshot {
     /// Pending camera/microphone request for the active tab, if any.
     #[serde(default)]
     pub permission_prompt: Option<PermissionPrompt>,
+    /// Compact live GitHub PR counts for the permanent sidebar tab badge.
+    #[serde(default)]
+    pub github: crate::github::GithubSummary,
 }
 
 /// Commands dispatched from the chrome UI webview to the Rust browser controller.
@@ -343,6 +364,8 @@ pub enum UiCommand {
     },
     PopoutPip,
     OpenSettings,
+    OpenGithub,
+    GithubRefresh,
     SetSearchEngine {
         template: String,
     },

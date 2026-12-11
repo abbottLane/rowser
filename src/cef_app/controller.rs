@@ -18,9 +18,12 @@ use super::window::{
     open_alloy_popup_url,
 };
 use crate::audio::AudioVisualizerEngine;
+use crate::github::GithubPoller;
 use crate::model::persistence::{AsyncPersistenceWorker, WorkspacePersistence};
 use crate::model::store::{WorkspaceStore, normalize_url_input};
-use crate::model::{NEWTAB_URL, PipState, SETTINGS_URL, TabRuntimeInfo, UiCommand};
+use crate::model::{
+    GITHUB_TAB_ID, GITHUB_URL, NEWTAB_URL, PipState, SETTINGS_URL, TabRuntimeInfo, UiCommand,
+};
 
 pub const SIDEBAR_URL: &str = "rowser://ui/sidebar.html";
 pub const TOOLBAR_URL: &str = "rowser://ui/toolbar.html";
@@ -118,6 +121,7 @@ pub struct BrowserController {
     initial_cli_url: Option<String>,
     devtools_port: u16,
     audio: Arc<AudioVisualizerEngine>,
+    github: Option<Arc<GithubPoller>>,
     last_audio_active: bool,
     last_audio_meta: (String, String),
     media_permissions: MediaPermissions,
@@ -129,7 +133,8 @@ impl BrowserController {
         initial_cli_url: Option<String>,
         devtools_port: u16,
     ) -> Arc<Mutex<Self>> {
-        let store = persistence.load();
+        let mut store = persistence.load();
+        store.ensure_permanent_github_tab();
         let sidebar_width = store.state.sidebar_width;
         let sidebar_collapsed = store.state.sidebar_collapsed;
         let persist_worker = AsyncPersistenceWorker::spawn(persistence);
@@ -164,6 +169,7 @@ impl BrowserController {
             initial_cli_url,
             devtools_port,
             audio: AudioVisualizerEngine::start(),
+            github: None,
             last_audio_active: false,
             last_audio_meta: (String::new(), String::new()),
             media_permissions: MediaPermissions::default(),
@@ -261,6 +267,11 @@ impl BrowserController {
         snap.permission_prompt = self
             .media_permissions
             .prompt_for_tab(self.store.state.active_tab_id.as_deref());
+        snap.github = self
+            .github
+            .as_ref()
+            .map(|g| g.summary())
+            .unwrap_or_default();
         serde_json::to_string(&snap).unwrap_or_else(|_| "{}".to_string())
     }
 
@@ -320,6 +331,16 @@ impl BrowserController {
             ctrl.assistant_view = Some(assistant_view);
             ctrl.content_panel = Some(content_panel);
 
+            if ctrl.github.is_none() {
+                let weak_ctrl = Arc::downgrade(this);
+                ctrl.github = Some(GithubPoller::start(Arc::new(move || {
+                    if let Some(ctrl_arc) = weak_ctrl.upgrade() {
+                        let mut task = GithubSyncTask::new(ctrl_arc);
+                        post_task(ThreadId::UI, Some(&mut task));
+                    }
+                })));
+            }
+
             if let Some(cli_url) = ctrl.initial_cli_url.take() {
                 let normalized =
                     normalize_url_input(&cli_url, &ctrl.store.state.search_engine_template);
@@ -340,7 +361,7 @@ impl BrowserController {
     }
 
     pub fn on_window_destroyed(this: &Arc<Mutex<Self>>) {
-        let audio = {
+        let (audio, github) = {
             let mut ctrl = this.lock().expect("controller lock poisoned");
             let latest = ctrl.store.state.clone();
             ctrl.persist_worker.flush_blocking(&latest);
@@ -362,9 +383,12 @@ impl BrowserController {
             }
             ctrl.assistant.screenshot_regs.clear();
             let _ = std::fs::remove_dir_all(&ctrl.assistant.screenshot_dir);
-            ctrl.audio.clone()
+            (ctrl.audio.clone(), ctrl.github.take())
         };
         audio.stop();
+        if let Some(gh) = github {
+            gh.shutdown();
+        }
     }
 
     pub fn on_window_bounds_changed(this: &Arc<Mutex<Self>>) {
@@ -926,6 +950,7 @@ impl BrowserController {
         match cmd {
             UiCommand::RequestState => {
                 Self::sync_ui_on_ui(this, true);
+                Self::sync_github_on_ui(this);
             }
 
             UiCommand::CreateTab {
@@ -955,17 +980,27 @@ impl BrowserController {
             }
 
             UiCommand::ActivateTab { tab_id } => {
-                let valid = {
+                let (valid, is_github, poller) = {
                     let mut ctrl = this.lock().expect("controller lock poisoned");
                     let ok = ctrl.store.activate_tab(&tab_id);
+                    let is_gh = ok
+                        && ctrl.store.tab(&tab_id).is_some_and(|t| {
+                            t.id == GITHUB_TAB_ID || t.url.starts_with(GITHUB_URL)
+                        });
                     if ok {
                         ctrl.schedule_persist_locked();
                     }
-                    ok
+                    (ok, is_gh, ctrl.github.clone())
                 };
                 if valid {
                     Self::show_or_spawn_tab_on_ui(this, &tab_id, true);
                     Self::sync_ui_on_ui(this, true);
+                    if is_github {
+                        Self::sync_github_on_ui(this);
+                        if let Some(gh) = poller {
+                            gh.request_refresh_if_stale(15);
+                        }
+                    }
                 }
             }
 
@@ -1061,11 +1096,21 @@ impl BrowserController {
                         return;
                     };
                     let url = normalize_url_input(&input, &ctrl.store.state.search_engine_template);
-                    ctrl.store.update_tab_url(&tid, url.clone());
-                    ctrl.store.activate_tab(&tid);
-                    ctrl.schedule_persist_locked();
-                    let browser = ctrl.live_tabs.get(&tid).and_then(|lt| lt.browser.clone());
-                    (tid, url, browser)
+                    // Never navigate a permanent built-in tab away from its internal deck:
+                    // open a new tab for the requested URL instead.
+                    if ctrl.store.tab(&tid).is_some_and(|t| t.is_permanent())
+                        && !url.eq_ignore_ascii_case(GITHUB_URL)
+                    {
+                        let fresh = ctrl.store.create_tab(Some(url.clone()), None, true);
+                        ctrl.schedule_persist_locked();
+                        (fresh.id, url, None)
+                    } else {
+                        ctrl.store.update_tab_url(&tid, url.clone());
+                        ctrl.store.activate_tab(&tid);
+                        ctrl.schedule_persist_locked();
+                        let browser = ctrl.live_tabs.get(&tid).and_then(|lt| lt.browser.clone());
+                        (tid, url, browser)
+                    }
                 };
 
                 if let Some(browser) = existing_browser {
@@ -1093,7 +1138,16 @@ impl BrowserController {
             }
 
             UiCommand::Reload => {
-                if let Some(b) = Self::active_live_browser(this) {
+                let gh_poller = {
+                    let ctrl = this.lock().expect("controller lock poisoned");
+                    let is_gh = ctrl.store.active_tab().is_some_and(|t| {
+                        t.id == GITHUB_TAB_ID || t.url.starts_with(GITHUB_URL)
+                    });
+                    if is_gh { ctrl.github.clone() } else { None }
+                };
+                if let Some(gh) = gh_poller {
+                    gh.request_refresh();
+                } else if let Some(b) = Self::active_live_browser(this) {
                     b.reload();
                 }
             }
@@ -1600,6 +1654,32 @@ impl BrowserController {
                 };
                 Self::show_or_spawn_tab_on_ui(this, &target_tab_id, true);
                 Self::sync_ui_on_ui(this, true);
+            }
+
+            UiCommand::OpenGithub => {
+                let (target_tab_id, poller) = {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    let gh_id = ctrl.store.ensure_permanent_github_tab();
+                    ctrl.store.activate_tab(&gh_id);
+                    ctrl.schedule_persist_locked();
+                    (gh_id, ctrl.github.clone())
+                };
+                Self::show_or_spawn_tab_on_ui(this, &target_tab_id, true);
+                Self::sync_ui_on_ui(this, true);
+                Self::sync_github_on_ui(this);
+                if let Some(gh) = poller {
+                    gh.request_refresh_if_stale(15);
+                }
+            }
+
+            UiCommand::GithubRefresh => {
+                let poller = {
+                    let ctrl = this.lock().expect("controller lock poisoned");
+                    ctrl.github.clone()
+                };
+                if let Some(gh) = poller {
+                    gh.request_refresh();
+                }
             }
 
             UiCommand::ToggleAssistant => {
@@ -2558,6 +2638,58 @@ impl BrowserController {
                 frame.execute_java_script(Some(&js), Some(&src), 0);
             }
         }
+        if force {
+            Self::sync_github_on_ui(this);
+        }
+    }
+
+    pub fn sync_github_on_ui(this: &Arc<Mutex<Self>>) {
+        let (snapshot_opt, targets) = {
+            let ctrl = this.lock().expect("controller lock poisoned");
+            if ctrl.is_closing {
+                return;
+            }
+            let Some(poller) = ctrl.github.as_ref() else {
+                return;
+            };
+            let snap = poller.snapshot();
+            let mut browsers = Vec::new();
+            for (tid, live) in &ctrl.live_tabs {
+                let is_gh = tid == GITHUB_TAB_ID
+                    || ctrl
+                        .store
+                        .tab(tid)
+                        .is_some_and(|t| t.url.starts_with(GITHUB_URL));
+                if is_gh && let Some(b) = &live.browser {
+                    browsers.push(b.clone());
+                }
+            }
+            (Some(snap), browsers)
+        };
+
+        let Some(snap) = snapshot_opt else {
+            return;
+        };
+        if targets.is_empty() {
+            return;
+        }
+        let Ok(json) = serde_json::to_string(&snap) else {
+            return;
+        };
+        let safe_json = json
+            .replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029");
+        let script = format!(
+            "window.__rowserGithubSync && window.__rowserGithubSync({safe_json});"
+        );
+        let js = CefString::from(script.as_str());
+        let src = CefString::from("rowser://github");
+
+        for browser in targets {
+            if let Some(frame) = browser.main_frame() {
+                frame.execute_java_script(Some(&js), Some(&src), 0);
+            }
+        }
     }
 
     pub fn post_assistant_context_result(
@@ -3215,6 +3347,19 @@ wrap_task! {
     impl Task {
         fn execute(&self) {
             BrowserController::tick_audio_visualizer_on_ui(&self.controller);
+        }
+    }
+}
+
+wrap_task! {
+    struct GithubSyncTask {
+        controller: Arc<Mutex<BrowserController>>,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            BrowserController::sync_github_on_ui(&self.controller);
+            BrowserController::sync_ui_on_ui(&self.controller, false);
         }
     }
 }
