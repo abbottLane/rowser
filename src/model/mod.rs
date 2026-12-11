@@ -31,7 +31,13 @@ pub const DEFAULT_SEARCH_ENGINE_TEMPLATE: &str = "https://duckduckgo.com/?q={}";
 /// Default Cyberpunk Winamp skin cartridge ID.
 pub const DEFAULT_SKIN: &str = "neon-deck";
 /// Supported built-in skin cartridge IDs.
-pub const SUPPORTED_SKINS: &[&str] = &["neon-deck", "winamp-2099", "arasaka-gold", "ghost-shell"];
+pub const SUPPORTED_SKINS: &[&str] = &[
+    "neon-deck",
+    "winamp-2099",
+    "arasaka-gold",
+    "ghost-shell",
+    "frosted-glass",
+];
 /// Default Window-in-Window docking corner.
 pub const DEFAULT_PIP_CORNER: &str = "bottom-right";
 /// Supported Window-in-Window corners.
