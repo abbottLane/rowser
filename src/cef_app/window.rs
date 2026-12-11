@@ -3,6 +3,7 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 
+use super::assistant::ASSISTANT_URL;
 use super::controller::{BrowserController, SIDEBAR_URL, TOOLBAR_URL};
 use super::handlers::{ChromeRole, ChromeUiClient};
 use crate::ui::{APP_ICON_64_PNG, APP_ICON_128_PNG};
@@ -292,12 +293,22 @@ wrap_window_delegate! {
             apply_rowser_window_icon(window);
             window.set_background_color(CHROME_BG_COLOR);
 
-            let (sidebar_width_atomic, sidebar_collapsed_atomic, initial_collapsed) = {
+            let (
+                sidebar_width_atomic,
+                sidebar_collapsed_atomic,
+                initial_collapsed,
+                assistant_width_atomic,
+                assistant_collapsed_atomic,
+                initial_assistant_collapsed,
+            ) = {
                 let ctrl = self.controller.lock().expect("controller lock poisoned");
                 (
                     ctrl.sidebar_width_shared(),
                     ctrl.sidebar_collapsed_shared(),
                     ctrl.is_sidebar_collapsed(),
+                    ctrl.assistant_width_shared(),
+                    ctrl.assistant_collapsed_shared(),
+                    ctrl.is_assistant_collapsed(),
                 )
             };
 
@@ -384,7 +395,26 @@ wrap_window_delegate! {
             right_panel.add_child_view(Some(&mut content_as_view));
             right_layout.set_flex_for_view(Some(&mut content_as_view), 1);
 
-            // Assemble Root Window
+            // 3. Right collapsible Gemini Assistant BrowserView
+            let mut assistant_client =
+                ChromeUiClient::new(self.controller.clone(), ChromeRole::Assistant);
+            let mut assistant_delegate = SidebarViewDelegate::new(
+                assistant_width_atomic,
+                assistant_collapsed_atomic,
+            );
+            let assistant_url = CefString::from(ASSISTANT_URL);
+            let assistant_view = browser_view_create(
+                Some(&mut assistant_client),
+                Some(&assistant_url),
+                Some(&browser_settings),
+                None,
+                None,
+                Some(&mut assistant_delegate),
+            )
+            .expect("failed to create assistant BrowserView");
+            assistant_view.set_background_color(CHROME_BG_COLOR);
+
+            // Assemble Root Window: [ Sidebar | CenterPanel | Assistant ]
             let mut sidebar_as_view = View::from(&sidebar_view);
             window.add_child_view(Some(&mut sidebar_as_view));
             root_layout.set_flex_for_view(Some(&mut sidebar_as_view), 0);
@@ -393,8 +423,15 @@ wrap_window_delegate! {
             window.add_child_view(Some(&mut right_as_view));
             root_layout.set_flex_for_view(Some(&mut right_as_view), 1);
 
+            let mut assistant_as_view = View::from(&assistant_view);
+            window.add_child_view(Some(&mut assistant_as_view));
+            root_layout.set_flex_for_view(Some(&mut assistant_as_view), 0);
+
             if initial_collapsed {
                 sidebar_view.set_visible(0);
+            }
+            if initial_assistant_collapsed {
+                assistant_view.set_visible(0);
             }
 
             // Attach views to controller (outside any lock while calling CEF APIs)
@@ -404,6 +441,7 @@ wrap_window_delegate! {
                 sidebar_view,
                 toolbar_view,
                 content_panel,
+                assistant_view,
             );
 
             window.layout();
