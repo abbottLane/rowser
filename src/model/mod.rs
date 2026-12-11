@@ -337,4 +337,22 @@ pub enum UiCommand {
     SetSearchEngine {
         template: String,
     },
+    ToggleAssistant,
+    AssistantReady,
+    AssistantSend {
+        prompt: String,
+        #[serde(default)]
+        include_dom: bool,
+        #[serde(default)]
+        include_screenshot: bool,
+        #[serde(default)]
+        auto_act: bool,
+    },
+    AssistantStop,
+    AssistantReset,
+    AssistantRunAction {
+        action_id: u64,
+        action_json: String,
+    },
+    AssistantOpenGoogleLogin,
 }

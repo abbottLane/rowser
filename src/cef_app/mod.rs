@@ -1,3 +1,4 @@
+pub mod assistant;
 pub mod controller;
 pub mod handlers;
 pub mod permissions;
@@ -8,6 +9,10 @@ pub mod window;
 use cef::*;
 use std::sync::{Arc, Mutex};
 
+use self::assistant::{
+    JS_EXTRACT_PAGE_CONTEXT, MSG_ASSISTANT_CONTEXT_RESULT, MSG_ASSISTANT_EXEC_JS,
+    MSG_ASSISTANT_EXEC_JS_RESULT, MSG_ASSISTANT_EXTRACT_CONTEXT,
+};
 use self::controller::BrowserController;
 use self::handlers::PROCESS_MSG_CMD;
 use self::pip::{
@@ -268,6 +273,51 @@ wrap_render_process_handler! {
                 }
                 MSG_PIP_PAUSE => {
                     let _ = eval_js_string_in_frame(frame, JS_PAUSE_ALL_VIDEOS);
+                    1
+                }
+                MSG_ASSISTANT_EXTRACT_CONTEXT => {
+                    let turn_id = msg
+                        .argument_list()
+                        .filter(|a| a.size() > 0)
+                        .map(|a| CefString::from(&a.string(0)).to_string())
+                        .unwrap_or_default();
+                    let json = eval_js_string_in_frame(frame, JS_EXTRACT_PAGE_CONTEXT)
+                        .unwrap_or_else(|| "{}".to_string());
+                    let reply_name = CefString::from(MSG_ASSISTANT_CONTEXT_RESULT);
+                    if let Some(mut reply) = process_message_create(Some(&reply_name)) {
+                        if let Some(args) = reply.argument_list() {
+                            let tid = CefString::from(turn_id.as_str());
+                            let body = CefString::from(json.as_str());
+                            args.set_string(0, Some(&tid));
+                            args.set_string(1, Some(&body));
+                        }
+                        frame.send_process_message(ProcessId::BROWSER, Some(&mut reply));
+                    }
+                    1
+                }
+                MSG_ASSISTANT_EXEC_JS => {
+                    let action_id = msg
+                        .argument_list()
+                        .filter(|a| a.size() > 0)
+                        .map(|a| CefString::from(&a.string(0)).to_string())
+                        .unwrap_or_default();
+                    let code = msg
+                        .argument_list()
+                        .filter(|a| a.size() > 1)
+                        .map(|a| CefString::from(&a.string(1)).to_string())
+                        .unwrap_or_default();
+                    let json = eval_js_string_in_frame(frame, &code)
+                        .unwrap_or_else(|| r#"{"ok":false,"error":"JS execution failed"}"#.to_string());
+                    let reply_name = CefString::from(MSG_ASSISTANT_EXEC_JS_RESULT);
+                    if let Some(mut reply) = process_message_create(Some(&reply_name)) {
+                        if let Some(args) = reply.argument_list() {
+                            let aid = CefString::from(action_id.as_str());
+                            let body = CefString::from(json.as_str());
+                            args.set_string(0, Some(&aid));
+                            args.set_string(1, Some(&body));
+                        }
+                        frame.send_process_message(ProcessId::BROWSER, Some(&mut reply));
+                    }
                     1
                 }
                 _ => 0,

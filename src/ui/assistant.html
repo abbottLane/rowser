@@ -1,0 +1,737 @@
+<!DOCTYPE html>
+<html lang="en" data-skin="neon-deck">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Gemini // Rowser Assistant</title>
+  <link rel="stylesheet" href="rowser://ui/skin.css" />
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--chassis-bg);
+      color: var(--text-primary);
+      font-family: var(--font-ui);
+      font-size: 13px;
+    }
+    .deck {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      background: var(--chassis-panel);
+      border-left: 1px solid var(--border-strong);
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 12px;
+      background: var(--chassis-plate);
+      border-bottom: 1px solid var(--border-subtle);
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--neon-ok);
+      box-shadow: 0 0 8px rgba(var(--neon-ok-rgb), 0.7);
+      flex-shrink: 0;
+    }
+    .dot.busy {
+      background: var(--neon-primary);
+      box-shadow: 0 0 10px rgba(var(--neon-primary-rgb), 0.9);
+      animation: pulse 1s infinite ease-in-out;
+    }
+    .dot.err {
+      background: var(--neon-secondary);
+      box-shadow: 0 0 10px rgba(var(--neon-secondary-rgb), 0.8);
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.8); }
+    }
+    .title {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      color: var(--lcd-text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .icon-btn {
+      background: var(--btn-bg);
+      color: var(--text-secondary);
+      border: 1px solid var(--border-subtle);
+      border-radius: 5px;
+      padding: 4px 7px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      cursor: pointer;
+      transition: all var(--ease-cyber);
+    }
+    .icon-btn:hover {
+      background: var(--btn-hover);
+      color: var(--neon-primary);
+      border-color: var(--border-strong);
+    }
+    .ctx-bar {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px 12px;
+      background: var(--chassis-inset);
+      border-bottom: 1px solid var(--border-subtle);
+      flex-shrink: 0;
+    }
+    .ctx-url {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--lcd-dim);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .auth-row {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .auth-pill {
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      letter-spacing: 0.04em;
+      padding: 2px 6px;
+      border-radius: 3px;
+      border: 1px solid var(--border-subtle);
+      background: var(--chassis-inset-2);
+      color: var(--text-muted);
+    }
+    .auth-pill.ok {
+      color: var(--neon-ok);
+      border-color: rgba(var(--neon-ok-rgb), 0.45);
+      background: rgba(var(--neon-ok-rgb), 0.1);
+    }
+    .auth-pill.warn {
+      color: var(--neon-warn);
+      border-color: rgba(255, 183, 3, 0.45);
+      background: rgba(255, 183, 3, 0.1);
+      cursor: pointer;
+    }
+    .auth-pill.err {
+      color: var(--neon-secondary);
+      border-color: rgba(var(--neon-secondary-rgb), 0.45);
+      background: rgba(var(--neon-secondary-rgb), 0.1);
+    }
+    .toggles {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 7px;
+      border-radius: 4px;
+      border: 1px solid var(--border-subtle);
+      background: var(--chassis-inset-2);
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+      font-size: 10px;
+      letter-spacing: 0.04em;
+      cursor: pointer;
+      user-select: none;
+    }
+    .toggle.on {
+      color: var(--neon-primary);
+      border-color: var(--border-strong);
+      background: rgba(var(--neon-primary-rgb), 0.12);
+    }
+    .toggle.auto.on {
+      color: var(--neon-secondary);
+      border-color: rgba(var(--neon-secondary-rgb), 0.5);
+      background: rgba(var(--neon-secondary-rgb), 0.12);
+    }
+    .messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      background: var(--chassis-inset-2);
+    }
+    .empty {
+      margin: auto;
+      text-align: center;
+      padding: 18px 12px;
+      color: var(--text-secondary);
+      max-width: 280px;
+    }
+    .empty h3 {
+      margin: 0 0 6px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      letter-spacing: 0.08em;
+      color: var(--lcd-text);
+    }
+    .empty p {
+      margin: 0 0 12px;
+      font-size: 12px;
+      line-height: 1.45;
+      color: var(--text-muted);
+    }
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      justify-content: center;
+    }
+    .chip {
+      background: var(--btn-bg);
+      color: var(--text-primary);
+      border: 1px solid var(--border-subtle);
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 11px;
+      cursor: pointer;
+      transition: all var(--ease-cyber);
+    }
+    .chip:hover {
+      border-color: var(--border-strong);
+      color: var(--neon-primary);
+    }
+    .msg {
+      border-radius: 8px;
+      padding: 9px 11px;
+      line-height: 1.48;
+      word-wrap: break-word;
+      overflow-wrap: anywhere;
+    }
+    .msg.user {
+      background: rgba(var(--neon-primary-rgb), 0.11);
+      border: 1px solid rgba(var(--neon-primary-rgb), 0.28);
+      align-self: flex-end;
+      max-width: 92%;
+    }
+    .msg.assistant {
+      background: var(--card-bg);
+      border: 1px solid var(--border-subtle);
+      align-self: stretch;
+    }
+    .msg.error {
+      background: rgba(var(--neon-secondary-rgb), 0.12);
+      border: 1px solid rgba(var(--neon-secondary-rgb), 0.45);
+      color: #ffd3e6;
+    }
+    .msg-meta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--font-mono);
+      font-size: 9px;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+      text-transform: uppercase;
+    }
+    .badge {
+      padding: 1px 5px;
+      border-radius: 3px;
+      background: rgba(var(--neon-primary-rgb), 0.14);
+      color: var(--neon-primary);
+    }
+    .body pre {
+      background: var(--chassis-inset);
+      border: 1px solid var(--border-subtle);
+      border-radius: 6px;
+      padding: 8px;
+      overflow-x: auto;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      margin: 6px 0;
+    }
+    .body code {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      background: rgba(255, 255, 255, 0.07);
+      padding: 1px 4px;
+      border-radius: 3px;
+    }
+    .body pre code {
+      background: transparent;
+      padding: 0;
+    }
+    .body p { margin: 4px 0; }
+    .body ul { margin: 4px 0; padding-left: 18px; }
+    .action-card {
+      margin-top: 8px;
+      padding: 7px 9px;
+      border-radius: 6px;
+      background: var(--chassis-inset);
+      border: 1px solid var(--border-strong);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+    .action-info {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--lcd-text);
+    }
+    .action-status {
+      font-size: 10px;
+      color: var(--text-muted);
+      margin-top: 2px;
+      white-space: normal;
+      word-break: break-word;
+    }
+    .action-btn {
+      background: var(--btn-bg);
+      color: var(--neon-primary);
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+      padding: 3px 9px;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .action-btn:hover { background: var(--btn-hover); }
+    .action-btn:disabled { opacity: 0.5; cursor: default; }
+    .composer {
+      padding: 10px 12px;
+      background: var(--chassis-plate);
+      border-top: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .composer-row {
+      display: flex;
+      gap: 6px;
+      align-items: flex-end;
+    }
+    textarea {
+      flex: 1;
+      resize: none;
+      min-height: 44px;
+      max-height: 140px;
+      background: var(--chassis-inset);
+      color: var(--text-primary);
+      border: 1px solid var(--border-subtle);
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-family: var(--font-ui);
+      font-size: 12.5px;
+      outline: none;
+    }
+    textarea:focus {
+      border-color: var(--border-strong);
+      box-shadow: 0 0 0 2px rgba(var(--neon-primary-rgb), 0.14);
+    }
+    .send-btn {
+      background: linear-gradient(180deg, rgba(var(--neon-primary-rgb), 0.25), rgba(var(--neon-primary-rgb), 0.1));
+      color: var(--neon-primary);
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      padding: 0 12px;
+      height: 44px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .send-btn.stop {
+      color: var(--neon-secondary);
+      border-color: rgba(var(--neon-secondary-rgb), 0.55);
+      background: rgba(var(--neon-secondary-rgb), 0.14);
+    }
+    .status-line {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-muted);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+  </style>
+</head>
+<body>
+  <div class="deck">
+    <div class="header">
+      <div class="brand">
+        <span id="status-dot" class="dot"></span>
+        <span class="title">GEMINI // ANTIGRAVITY</span>
+      </div>
+      <div class="header-actions">
+        <button id="btn-google" class="icon-btn" title="Open Google Login">LOGIN</button>
+        <button id="btn-reset" class="icon-btn" title="New conversation">NEW</button>
+        <button id="btn-close" class="icon-btn" title="Collapse panel (Ctrl+Shift+A)">×</button>
+      </div>
+    </div>
+
+    <div class="ctx-bar">
+      <div class="auth-row">
+        <span id="pill-agy" class="auth-pill">AGY: CHECKING…</span>
+        <span id="pill-google" class="auth-pill">GOOGLE: CHECKING…</span>
+      </div>
+      <div id="ctx-url" class="ctx-url">Active tab: waiting...</div>
+      <div class="toggles">
+        <span id="tog-dom" class="toggle on" title="Attach active tab DOM text, selection & interactive elements">DOM</span>
+        <span id="tog-shot" class="toggle on" title="Attach viewport screenshot PNG">SHOT</span>
+        <span id="tog-auto" class="toggle auto" title="Automatically execute browser actions returned by Gemini">AUTO-ACT</span>
+      </div>
+    </div>
+
+    <div id="messages" class="messages">
+      <div id="empty" class="empty">
+        <h3>READY // AGY LINK</h3>
+        <p>Ask Gemini about what's on screen, attach a screenshot, or tell it to click, fill forms, scroll, and navigate your active tab.</p>
+        <div class="chips">
+          <button class="chip" data-prompt="Summarize what is currently on this page.">Summarize page</button>
+          <button class="chip" data-prompt="Explain what I'm looking at in the screenshot.">Explain screen</button>
+          <button class="chip" data-prompt="List the main interactive controls and links on this page.">List controls</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="composer">
+      <div class="composer-row">
+        <textarea id="prompt" placeholder="Ask Gemini about this page or ask it to act..."></textarea>
+        <button id="btn-send" class="send-btn">SEND</button>
+      </div>
+      <div class="status-line">
+        <span id="status-text">Idle · Powered by agy CLI</span>
+        <span>Enter to send · Shift+Enter newline</span>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const send = (obj) => {
+        if (window.__rowserSend) {
+          window.__rowserSend(JSON.stringify(obj));
+        }
+      };
+
+      const elMessages = document.getElementById('messages');
+      const elEmpty = document.getElementById('empty');
+      const elPrompt = document.getElementById('prompt');
+      const elSend = document.getElementById('btn-send');
+      const elDot = document.getElementById('status-dot');
+      const elStatus = document.getElementById('status-text');
+      const elCtxUrl = document.getElementById('ctx-url');
+      const elPillAgy = document.getElementById('pill-agy');
+      const elPillGoogle = document.getElementById('pill-google');
+      const togDom = document.getElementById('tog-dom');
+      const togShot = document.getElementById('tog-shot');
+      const togAuto = document.getElementById('tog-auto');
+
+      let includeDom = true;
+      let includeShot = true;
+      let autoAct = false;
+      let busy = false;
+      const turnEls = new Map();
+      const turnBuffers = new Map();
+      const actionCards = new Map();
+
+      function escapeHtml(s) {
+        return String(s)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;');
+      }
+
+      function renderMarkdown(raw) {
+        // Hide raw rowser-action JSON blocks from prose (rendered as interactive cards instead)
+        let text = String(raw || '').replace(/```rowser-action[\s\S]*?```/g, '');
+        const codeBlocks = [];
+        text = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+          const i = codeBlocks.length;
+          codeBlocks.push('<pre><code>' + escapeHtml(code.trimEnd()) + '</code></pre>');
+          return '\u0000CODE' + i + '\u0000';
+        });
+        text = escapeHtml(text);
+        text = text.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+        text = text.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+        text = text.replace(/^\s*[-*]\s+(.+)$/gm, '<li>$1</li>');
+        text = text.replace(/(<li>[\s\S]*?<\/li>)/g, '<ul>$1</ul>');
+        text = text.replace(/<\/ul>\s*<ul>/g, '');
+        text = text
+          .split(/\n{2,}/)
+          .map((p) => {
+            const t = p.trim();
+            if (!t) return '';
+            if (t.startsWith('<ul>') || t.startsWith('\u0000CODE')) return t;
+            return '<p>' + t.replace(/\n/g, '<br>') + '</p>';
+          })
+          .join('');
+        codeBlocks.forEach((html, i) => {
+          text = text.replace('\u0000CODE' + i + '\u0000', html);
+        });
+        return text;
+      }
+
+      function setBusy(v, label) {
+        busy = v;
+        elSend.textContent = v ? 'STOP' : 'SEND';
+        elSend.classList.toggle('stop', v);
+        elDot.classList.toggle('busy', v);
+        if (v) elDot.classList.remove('err');
+        if (label) elStatus.textContent = label;
+      }
+
+      function hideEmpty() {
+        if (elEmpty) elEmpty.style.display = 'none';
+      }
+
+      function scrollBottom() {
+        elMessages.scrollTop = elMessages.scrollHeight;
+      }
+
+      function addUserMessage(text) {
+        hideEmpty();
+        const div = document.createElement('div');
+        div.className = 'msg user';
+        div.innerHTML = '<div class="msg-meta"><span>YOU</span>' +
+          (includeDom ? '<span class="badge">DOM</span>' : '') +
+          (includeShot ? '<span class="badge">SHOT</span>' : '') +
+          '</div><div class="body">' + escapeHtml(text).replace(/\n/g, '<br>') + '</div>';
+        elMessages.appendChild(div);
+        scrollBottom();
+      }
+
+      function ensureAssistantMsg(turnId) {
+        hideEmpty();
+        if (turnEls.has(turnId)) return turnEls.get(turnId);
+        const div = document.createElement('div');
+        div.className = 'msg assistant';
+        div.innerHTML = '<div class="msg-meta"><span>GEMINI</span><span class="turn-state">streaming…</span></div><div class="body"></div><div class="actions"></div>';
+        elMessages.appendChild(div);
+        turnEls.set(turnId, div);
+        turnBuffers.set(turnId, '');
+        scrollBottom();
+        return div;
+      }
+
+      function submitPrompt(text) {
+        const clean = (text || '').trim();
+        if (!clean) return;
+        addUserMessage(clean);
+        elPrompt.value = '';
+        setBusy(true, 'Capturing page context…');
+        send({
+          type: 'assistant_send',
+          prompt: clean,
+          include_dom: includeDom,
+          include_screenshot: includeShot,
+          auto_act: autoAct,
+        });
+      }
+
+      togDom.addEventListener('click', () => {
+        includeDom = !includeDom;
+        togDom.classList.toggle('on', includeDom);
+      });
+      togShot.addEventListener('click', () => {
+        includeShot = !includeShot;
+        togShot.classList.toggle('on', includeShot);
+      });
+      togAuto.addEventListener('click', () => {
+        autoAct = !autoAct;
+        togAuto.classList.toggle('on', autoAct);
+      });
+
+      document.getElementById('btn-close').addEventListener('click', () => send({ type: 'toggle_assistant' }));
+      document.getElementById('btn-reset').addEventListener('click', () => send({ type: 'assistant_reset' }));
+      document.getElementById('btn-google').addEventListener('click', () => send({ type: 'assistant_open_google_login' }));
+      elPillGoogle.addEventListener('click', () => send({ type: 'assistant_open_google_login' }));
+
+      elSend.addEventListener('click', () => {
+        if (busy) {
+          send({ type: 'assistant_stop' });
+        } else {
+          submitPrompt(elPrompt.value);
+        }
+      });
+
+      elPrompt.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          if (!busy) submitPrompt(elPrompt.value);
+        }
+      });
+
+      document.querySelectorAll('.chip').forEach((btn) => {
+        btn.addEventListener('click', () => submitPrompt(btn.dataset.prompt || ''));
+      });
+
+      window.__rowserSync = function (snap) {
+        if (snap && snap.skin) {
+          document.documentElement.setAttribute('data-skin', snap.skin);
+        }
+        if (snap && snap.tabs && snap.active_tab_id) {
+          const tab = snap.tabs.find((t) => t.id === snap.active_tab_id);
+          if (tab) {
+            elCtxUrl.textContent = 'Tab: ' + (tab.title || tab.url);
+            elCtxUrl.title = tab.url;
+          }
+        }
+      };
+
+      window.__rowserAssistantEvent = function (evt) {
+        if (!evt || !evt.type) return;
+        switch (evt.type) {
+          case 'turn_started': {
+            const msg = ensureAssistantMsg(evt.turn_id);
+            const badges = [];
+            if (evt.has_screenshot) badges.push('<span class="badge">PNG</span>');
+            if (badges.length) {
+              msg.querySelector('.msg-meta').insertAdjacentHTML('beforeend', badges.join(''));
+            }
+            setBusy(true, 'Gemini thinking…');
+            break;
+          }
+          case 'text_delta': {
+            const msg = ensureAssistantMsg(evt.turn_id);
+            const next = (turnBuffers.get(evt.turn_id) || '') + evt.delta;
+            turnBuffers.set(evt.turn_id, next);
+            msg.querySelector('.body').innerHTML = renderMarkdown(next);
+            scrollBottom();
+            break;
+          }
+          case 'tool_event': {
+            elStatus.textContent = 'agy tool: ' + evt.name + ' (' + evt.state + ')';
+            break;
+          }
+          case 'turn_done': {
+            const msg = ensureAssistantMsg(evt.turn_id);
+            const st = msg.querySelector('.turn-state');
+            if (st) st.textContent = evt.status === 'CANCELLED' ? 'stopped' : 'done';
+            const body = msg.querySelector('.body');
+            if (evt.full_text) {
+              body.innerHTML = renderMarkdown(evt.full_text);
+            }
+            const actionsBox = msg.querySelector('.actions');
+            (evt.actions || []).forEach((act) => {
+              const card = document.createElement('div');
+              card.className = 'action-card';
+              card.innerHTML =
+                '<div style="min-width:0;flex:1"><div class="action-info">' +
+                escapeHtml(act.summary) +
+                '</div><div class="action-status">' +
+                (autoAct ? 'Running…' : 'Ready') +
+                '</div></div>' +
+                '<button class="action-btn">' + (autoAct ? '…' : 'RUN') + '</button>';
+              const btn = card.querySelector('.action-btn');
+              if (autoAct) btn.disabled = true;
+              btn.addEventListener('click', () => {
+                btn.disabled = true;
+                btn.textContent = '…';
+                card.querySelector('.action-status').textContent = 'Running…';
+                send({
+                  type: 'assistant_run_action',
+                  action_id: act.action_id,
+                  action_json: act.raw_json,
+                });
+              });
+              actionsBox.appendChild(card);
+              actionCards.set(act.action_id, card);
+            });
+            setBusy(false, 'Idle · Powered by agy CLI');
+            scrollBottom();
+            break;
+          }
+          case 'action_result': {
+            const card = actionCards.get(evt.action_id);
+            if (card) {
+              const btn = card.querySelector('.action-btn');
+              const st = card.querySelector('.action-status');
+              if (btn) {
+                btn.disabled = false;
+                btn.textContent = evt.ok ? 'RE-RUN' : 'RETRY';
+              }
+              if (st) st.textContent = (evt.ok ? 'OK: ' : 'ERR: ') + evt.output;
+            }
+            scrollBottom();
+            break;
+          }
+          case 'error': {
+            hideEmpty();
+            const div = document.createElement('div');
+            div.className = 'msg error';
+            div.innerHTML = '<div class="msg-meta"><span>ERROR</span></div><div class="body">' +
+              escapeHtml(evt.message) + '</div>';
+            elMessages.appendChild(div);
+            elDot.classList.add('err');
+            setBusy(false, 'Error · Check agy CLI');
+            scrollBottom();
+            break;
+          }
+          case 'auth_status': {
+            if (evt.agy_ready) {
+              elPillAgy.textContent = 'AGY: READY';
+              elPillAgy.className = 'auth-pill ok';
+            } else {
+              elPillAgy.textContent = 'AGY: MISSING';
+              elPillAgy.className = 'auth-pill err';
+            }
+            if (evt.google_signed_in) {
+              elPillGoogle.textContent = 'GOOGLE: SIGNED IN';
+              elPillGoogle.className = 'auth-pill ok';
+            } else {
+              elPillGoogle.textContent = 'GOOGLE: NOT SIGNED IN';
+              elPillGoogle.className = 'auth-pill warn';
+            }
+            break;
+          }
+          case 'reset': {
+            turnEls.clear();
+            turnBuffers.clear();
+            actionCards.clear();
+            elMessages.innerHTML = '';
+            if (elEmpty) {
+              elEmpty.style.display = '';
+              elMessages.appendChild(elEmpty);
+            }
+            setBusy(false, 'New conversation · Powered by agy CLI');
+            break;
+          }
+        }
+      };
+
+      send({ type: 'assistant_ready' });
+    })();
+  </script>
+</body>
+</html>

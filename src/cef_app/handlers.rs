@@ -1,6 +1,7 @@
 use cef::*;
 use std::sync::{Arc, Mutex};
 
+use super::assistant::{MSG_ASSISTANT_CONTEXT_RESULT, MSG_ASSISTANT_EXEC_JS_RESULT};
 use super::controller::BrowserController;
 use super::permissions::{MediaKinds, PermissionReply};
 use super::pip::MSG_VIDEO_PROBE_RESULT;
@@ -13,6 +14,7 @@ pub enum ChromeRole {
     Sidebar,
     Toolbar,
     PipBar,
+    Assistant,
 }
 
 fn parse_cmd_from_process_message(message: Option<&mut ProcessMessage>) -> Option<UiCommand> {
@@ -58,6 +60,7 @@ fn handle_global_shortcut(
     const VK_TAB: i32 = 0x09;
     const VK_LEFT: i32 = 0x25;
     const VK_RIGHT: i32 = 0x27;
+    const VK_A: i32 = 0x41;
     const VK_B: i32 = 0x42;
     const VK_F: i32 = 0x46;
     const VK_I: i32 = 0x49;
@@ -93,6 +96,10 @@ fn handle_global_shortcut(
     }
     if ctrl && !alt && !shift && key == VK_B {
         BrowserController::post_command(controller, UiCommand::ToggleSidebar);
+        return true;
+    }
+    if ctrl && !alt && shift && key == VK_A {
+        BrowserController::post_command(controller, UiCommand::ToggleAssistant);
         return true;
     }
     if ctrl && !alt && shift && key == VK_F {
@@ -303,6 +310,34 @@ wrap_client! {
                             &self.controller,
                             tab_id,
                             playing,
+                        );
+                    }
+                    return 1;
+                }
+                if name == MSG_ASSISTANT_CONTEXT_RESULT {
+                    if let Some(args) = msg.argument_list()
+                        && args.size() >= 2
+                    {
+                        let turn_id = CefString::from(&args.string(0)).to_string();
+                        let json = CefString::from(&args.string(1)).to_string();
+                        BrowserController::post_assistant_context_result(
+                            &self.controller,
+                            turn_id,
+                            json,
+                        );
+                    }
+                    return 1;
+                }
+                if name == MSG_ASSISTANT_EXEC_JS_RESULT {
+                    if let Some(args) = msg.argument_list()
+                        && args.size() >= 2
+                    {
+                        let action_id = CefString::from(&args.string(0)).to_string();
+                        let json = CefString::from(&args.string(1)).to_string();
+                        BrowserController::post_assistant_exec_js_result(
+                            &self.controller,
+                            action_id,
+                            json,
                         );
                     }
                     return 1;
