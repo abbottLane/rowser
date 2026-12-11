@@ -14,7 +14,8 @@ use super::pip::{
     PIP_BAR_URL, PipBarViewDelegate, clamp_pip_position, pip_clamped_size, pip_corner_position,
 };
 use super::window::{
-    CHROME_BG_COLOR, EmptyPanelDelegate, TabBrowserViewDelegate, open_alloy_popup_url,
+    CHROME_BG_COLOR, EmptyPanelDelegate, PipPopoutWindowDelegate, TabBrowserViewDelegate,
+    open_alloy_popup_url,
 };
 use crate::audio::AudioVisualizerEngine;
 use crate::model::persistence::{AsyncPersistenceWorker, WorkspacePersistence};
@@ -38,7 +39,8 @@ struct PipOverlay {
     container_panel: Panel,
     content_panel: Panel,
     bar_browser: Option<Browser>,
-    overlay: OverlayController,
+    overlay: Option<OverlayController>,
+    popout_window: Option<Window>,
     video_focus: bool,
     custom_pos: Option<Point>,
     drag_origin: Option<Point>,
@@ -205,6 +207,7 @@ impl BrowserController {
                 video_focus: true,
                 corner: self.store.state.pip_corner.clone(),
                 size: self.store.state.pip_size.clone(),
+                detached: false,
             };
         };
         let (title, url) = self
@@ -228,6 +231,7 @@ impl BrowserController {
             video_focus: pip.video_focus,
             corner: self.store.state.pip_corner.clone(),
             size: self.store.state.pip_size.clone(),
+            detached: pip.popout_window.is_some(),
         }
     }
 
@@ -391,13 +395,18 @@ impl BrowserController {
                 }
             }
             let overlay = if let Some(pip) = ctrl.pip.take() {
+                if let Some(pop) = pip.popout_window {
+                    pop.close();
+                }
                 if let Some(b) = pip.bar_browser {
                     let bar_id = b.identifier();
                     list.push(b);
-                    ctrl.closing_overlays.insert(bar_id, pip.overlay);
+                    if let Some(ov) = pip.overlay {
+                        ctrl.closing_overlays.insert(bar_id, ov);
+                    }
                     None
                 } else {
-                    Some(pip.overlay)
+                    pip.overlay
                 }
             } else {
                 None
@@ -1413,15 +1422,24 @@ impl BrowserController {
             }
 
             UiCommand::PipDragStart => {
-                let overlay = {
+                let (overlay, popout) = {
                     let ctrl = this.lock().expect("controller lock poisoned");
-                    ctrl.pip.as_ref().map(|p| p.overlay.clone())
+                    (
+                        ctrl.pip.as_ref().and_then(|p| p.overlay.clone()),
+                        ctrl.pip.as_ref().and_then(|p| p.popout_window.clone()),
+                    )
                 };
                 if let Some(ov) = overlay {
                     let origin = ov.position();
                     let mut ctrl = this.lock().expect("controller lock poisoned");
                     if let Some(pip) = &mut ctrl.pip {
                         pip.drag_origin = Some(origin);
+                    }
+                } else if let Some(pop) = popout {
+                    let b = pop.bounds();
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    if let Some(pip) = &mut ctrl.pip {
+                        pip.drag_origin = Some(Point { x: b.x, y: b.y });
                     }
                 }
             }
@@ -1433,27 +1451,42 @@ impl BrowserController {
                     let Some(win) = ctrl.window.clone() else {
                         return;
                     };
-                    (win, pip.overlay.clone(), pip.bar_browser.clone())
+                    (
+                        win,
+                        pip.overlay.clone(),
+                        pip.popout_window.clone(),
+                        pip.bar_browser.clone(),
+                    )
                 };
-                let (win, overlay, bar_browser) = info;
-                let cur = overlay.position();
-                let win_size = win.size();
-                let pip_size = overlay.size();
-                let target = clamp_pip_position(
-                    &Point {
-                        x: cur.x + dx,
-                        y: cur.y + dy,
-                    },
-                    &win_size,
-                    &pip_size,
-                );
-                overlay.set_position(Some(&target));
-                {
-                    let mut ctrl = this.lock().expect("controller lock poisoned");
-                    ctrl.last_custom_pip_pos = Some(target.clone());
-                    if let Some(pip) = &mut ctrl.pip {
-                        pip.custom_pos = Some(target);
+                let (win, overlay, popout, bar_browser) = info;
+                if let Some(overlay) = overlay {
+                    let cur = overlay.position();
+                    let win_size = win.size();
+                    let pip_size = overlay.size();
+                    let target = clamp_pip_position(
+                        &Point {
+                            x: cur.x + dx,
+                            y: cur.y + dy,
+                        },
+                        &win_size,
+                        &pip_size,
+                    );
+                    overlay.set_position(Some(&target));
+                    {
+                        let mut ctrl = this.lock().expect("controller lock poisoned");
+                        ctrl.last_custom_pip_pos = Some(target.clone());
+                        if let Some(pip) = &mut ctrl.pip {
+                            pip.custom_pos = Some(target);
+                        }
                     }
+                } else if let Some(pop) = popout {
+                    let b = pop.bounds();
+                    pop.set_bounds(Some(&Rect {
+                        x: b.x + dx,
+                        y: b.y + dy,
+                        width: b.width,
+                        height: b.height,
+                    }));
                 }
                 if let Some(bar_b) = bar_browser
                     && let Some(frame) = bar_b.main_frame()
@@ -1464,6 +1497,10 @@ impl BrowserController {
                     let src = CefString::from("rowser://pip");
                     frame.execute_java_script(Some(&js), Some(&src), 0);
                 }
+            }
+
+            UiCommand::PopoutPip => {
+                Self::popout_pip_on_ui(this);
             }
 
             UiCommand::OpenSettings => {
@@ -1848,7 +1885,8 @@ impl BrowserController {
                 container_panel,
                 content_panel: pip_content_panel,
                 bar_browser: bar_view.browser(),
-                overlay,
+                overlay: Some(overlay),
+                popout_window: None,
                 video_focus: true,
                 custom_pos: saved_custom_pos.map(|_| pos),
                 drag_origin: None,
@@ -1895,18 +1933,31 @@ impl BrowserController {
         // Hide overlay immediately, and defer overlay.destroy() until bar_browser's
         // on_browser_before_close fires so Chromium never sees a detached BrowserView
         // while bar_browser is still closing asynchronously.
-        pip.overlay.set_visible(0);
-        if let Some(bar_b) = pip.bar_browser {
-            let bar_id = bar_b.identifier();
-            {
-                let mut ctrl = this.lock().expect("controller lock poisoned");
-                ctrl.closing_overlays.insert(bar_id, pip.overlay);
-            }
-            if let Some(host) = bar_b.host() {
-                host.close_browser(1);
+        if let Some(ov) = pip.overlay {
+            ov.set_visible(0);
+            if let Some(bar_b) = pip.bar_browser {
+                let bar_id = bar_b.identifier();
+                {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    ctrl.closing_overlays.insert(bar_id, ov);
+                }
+                if let Some(host) = bar_b.host() {
+                    host.close_browser(1);
+                }
+            } else {
+                ov.destroy();
             }
         } else {
-            pip.overlay.destroy();
+            if let Some(pop) = pip.popout_window {
+                let mut cv = View::from(&pip.container_panel);
+                pop.remove_child_view(Some(&mut cv));
+                pop.close();
+            }
+            if let Some(bar_b) = pip.bar_browser
+                && let Some(host) = bar_b.host()
+            {
+                host.close_browser(1);
+            }
         }
 
         // Re-mount live video BrowserView straight back into main content_panel
@@ -1937,10 +1988,73 @@ impl BrowserController {
         }
     }
 
+    pub fn attach_pip_popout_window(this: &Arc<Mutex<Self>>, window: Window) {
+        let mut ctrl = this.lock().expect("controller lock poisoned");
+        if let Some(pip) = &mut ctrl.pip {
+            pip.popout_window = Some(window);
+        }
+    }
+
+    /// Detaches the active PiP Mini Deck into a separate always-on-top OS window
+    /// (allowing it to move outside the browser window bounds and across monitors),
+    /// or re-attaches it as an in-window overlay if already detached.
+    fn popout_pip_on_ui(this: &Arc<Mutex<Self>>) {
+        let state = {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            let Some(main_win) = ctrl.window.clone() else {
+                return;
+            };
+            let Some(pip) = ctrl.pip.as_mut() else {
+                return;
+            };
+            if let Some(pop) = pip.popout_window.take() {
+                // Re-attach back into in-window overlay without reloading video.
+                let mut cv = View::from(&pip.container_panel);
+                pop.remove_child_view(Some(&mut cv));
+                pop.close();
+                if let Some(ov) =
+                    main_win.add_overlay_view(Some(&mut cv), DockingMode::CUSTOM, 1)
+                {
+                    pip.overlay = Some(ov);
+                    true
+                } else {
+                    false
+                }
+            } else if let Some(ov) = pip.overlay.take() {
+                let win_bounds = main_win.bounds();
+                let ov_bounds = ov.bounds();
+                ov.set_visible(0);
+                ov.destroy();
+                let initial_bounds = Rect {
+                    x: win_bounds.x + ov_bounds.x,
+                    y: win_bounds.y + ov_bounds.y,
+                    width: ov_bounds.width.max(220),
+                    height: ov_bounds.height.max(150),
+                };
+                let mut delegate = PipPopoutWindowDelegate::new(
+                    this.clone(),
+                    pip.container_panel.clone(),
+                    initial_bounds,
+                );
+                window_create_top_level(Some(&mut delegate));
+                false
+            } else {
+                false
+            }
+        };
+        if state {
+            Self::refresh_pip_insets_on_ui(this);
+        }
+        Self::sync_ui_on_ui(this, true);
+    }
+
     fn refresh_pip_insets_on_ui(this: &Arc<Mutex<Self>>) {
         let info = {
             let ctrl = this.lock().expect("controller lock poisoned");
             let Some(pip) = ctrl.pip.as_ref() else {
+                return;
+            };
+            let Some(overlay) = pip.overlay.clone() else {
                 return;
             };
             let Some(win) = ctrl.window.clone() else {
@@ -1948,7 +2062,7 @@ impl BrowserController {
             };
             (
                 win,
-                pip.overlay.clone(),
+                overlay,
                 pip.container_panel.clone(),
                 pip.custom_pos.clone(),
                 ctrl.store.state.pip_corner.clone(),

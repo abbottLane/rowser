@@ -148,6 +148,13 @@
       </button>
       <button class="pip-btn cyber-btn" id="btn-size" title="Cycle Mini Window Size (S / M / L)">M</button>
       <button class="pip-btn cyber-btn" id="btn-corner" title="Snap Mini Window Corner">&#8600;</button>
+      <button class="pip-btn cyber-btn" id="btn-popout" title="Pop Out / Dock OS Window">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9.5 2.5h4v4"/>
+          <path d="M13.5 2.5L7.5 8.5"/>
+          <path d="M12.5 9.5v3a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1h3"/>
+        </svg>
+      </button>
       <button class="pip-btn cyber-btn" id="btn-dock" title="Dock Back to Tab (Ctrl+Shift+P)">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
           <path d="M6.5 4L2.5 8l4 4"/>
@@ -192,6 +199,7 @@
       const elBtnFocus = document.getElementById("btn-focus");
       const elBtnSize = document.getElementById("btn-size");
       const elBtnCorner = document.getElementById("btn-corner");
+      const elBtnPopout = document.getElementById("btn-popout");
       const elBtnDock = document.getElementById("btn-dock");
       const elBtnClose = document.getElementById("btn-close");
 
@@ -304,6 +312,7 @@
         const next = CORNERS[(idx + 1) % CORNERS.length];
         sendCmd({ type: "set_pip_corner", corner: next.id });
       });
+      elBtnPopout.addEventListener("click", () => sendCmd({ type: "popout_pip" }));
       elBtnDock.addEventListener("click", () => sendCmd({ type: "exit_pip", activate: true }));
       elBtnClose.addEventListener("click", () => sendCmd({ type: "exit_pip", activate: false }));
 
