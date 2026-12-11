@@ -119,6 +119,8 @@ pub struct BrowserController {
     last_synced_json: String,
     is_closing: bool,
     initial_cli_url: Option<String>,
+    /// Links opened by other apps before the window existed.
+    pending_external_urls: Vec<String>,
     devtools_port: u16,
     audio: Arc<AudioVisualizerEngine>,
     github: Option<Arc<GithubPoller>>,
@@ -167,6 +169,7 @@ impl BrowserController {
             last_synced_json: String::new(),
             is_closing: false,
             initial_cli_url,
+            pending_external_urls: Vec::new(),
             devtools_port,
             audio: AudioVisualizerEngine::start(),
             github: None,
@@ -358,6 +361,35 @@ impl BrowserController {
         }
         Self::sync_ui_on_ui(this, true);
         Self::schedule_audio_tick(this, 120);
+
+        let early_links = {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            std::mem::take(&mut ctrl.pending_external_urls)
+        };
+        for url in early_links {
+            Self::open_external_url(this, url);
+        }
+    }
+
+    /// Opens a link handed to Rowser by another app (Rowser as the default browser) in a
+    /// new active tab. Safe from any thread; links that arrive before the window exists
+    /// are opened once it does.
+    pub fn open_external_url(this: &Arc<Mutex<Self>>, url: String) {
+        {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            if ctrl.window.is_none() {
+                ctrl.pending_external_urls.push(url);
+                return;
+            }
+        }
+        Self::post_command(
+            this,
+            UiCommand::CreateTab {
+                url: Some(url),
+                folder_id: None,
+                activate: Some(true),
+            },
+        );
     }
 
     pub fn on_window_destroyed(this: &Arc<Mutex<Self>>) {
