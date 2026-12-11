@@ -62,7 +62,7 @@ fn print_help() {
          USAGE:\n  rowser [OPTIONS] [URL]\n\n\
          OPTIONS:\n  --data-dir <PATH>   Override workspace & Chromium profile storage directory\n  \
          --url <URL>         Open URL in a new active tab on launch\n  \
-         --devtools          Enable loopback DevTools remote debugging port for F12\n  \
+         --devtools          Enable loopback DevTools remote debugging port for F12 (Linux;\n                      macOS opens DevTools in-process without it)\n  \
          -h, --help          Show this help message\n\n\
          KEYBOARD SHORTCUTS:\n  \
          Ctrl+T              New tab\n  \

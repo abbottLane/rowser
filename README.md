@@ -19,7 +19,7 @@
 
 ## Features
 
-- **Real Chromium Engine**: Full GPU-accelerated Chromium 156 rendering, WebGL, DevTools (crash-safe loopback Alloy inspector), cookies, OAuth/SSO popup support, and persistent site storage via CEF Views (`RuntimeStyle::ALLOY`).
+- **Real Chromium Engine**: Full GPU-accelerated Chromium 156 rendering, WebGL, DevTools (in-process on macOS with right-click **Inspect**; opt-in loopback inspector via `--devtools` on Linux), cookies, OAuth/SSO popup support, and persistent site storage via CEF Views (`RuntimeStyle::ALLOY`).
 - **Live Audio FFT Visualizer & Now-Playing LCD**:
   - Real-time 24-band logarithmic FFT spectrum analyzer and zero-crossing-aligned oscilloscope driven by live system audio (`parec` PipeWire/PulseAudio `@DEFAULT_MONITOR@` on Linux) — dances automatically to **Spotify, YouTube, YouTube Music, Twitch, X**, or any playing audio with zero API keys or logins.
   - Queries MPRIS D-Bus (`org.mpris.MediaPlayer2.*`) to display `♪ SPOTIFY :: Artist — Track` or `♪ YOUTUBE :: Video Title` in the Winamp LCD ticker, falling back to your active tab title when paused.

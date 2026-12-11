@@ -707,15 +707,24 @@ wrap_context_menu_handler! {
 
         fn on_context_menu_command(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             _frame: Option<&mut Frame>,
-            _params: Option<&mut ContextMenuParams>,
+            params: Option<&mut ContextMenuParams>,
             command_id: ::std::os::raw::c_int,
             _event_flags: EventFlags,
         ) -> ::std::os::raw::c_int {
             if command_id != MENU_ID_INSPECT {
                 return 0;
             }
+            // macOS: in-process DevTools focused on the right-clicked element.
+            #[cfg(target_os = "macos")]
+            if let Some(browser) = browser {
+                let at = params.map(|p| Point { x: p.xcoord(), y: p.ycoord() });
+                BrowserController::show_native_devtools(browser, at.as_ref());
+                return 1;
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (browser, params);
             BrowserController::post_command(
                 &self.controller,
                 UiCommand::OpenDevtools {

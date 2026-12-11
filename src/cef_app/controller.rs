@@ -437,6 +437,8 @@ impl BrowserController {
         }
         for browser in browsers_to_close {
             if let Some(host) = browser.host() {
+                // DevTools windows aren't tracked browsers; close them with their page.
+                host.close_dev_tools();
                 host.close_browser(1);
             }
         }
@@ -663,6 +665,17 @@ impl BrowserController {
         if changed {
             Self::sync_ui_on_ui(this, false);
         }
+    }
+
+    /// Opens Chromium DevTools for `browser` in its own window, hosted in-process, so it
+    /// needs no remote-debugging port (which would let any local process drive the
+    /// browser). `inspect_at` selects the element at that view point. UI thread only.
+    #[cfg(target_os = "macos")]
+    pub fn show_native_devtools(browser: &Browser, inspect_at: Option<&Point>) {
+        let Some(host) = browser.host() else { return };
+        let window_info = WindowInfo::default();
+        let settings = BrowserSettings::default();
+        host.show_dev_tools(Some(&window_info), None, Some(&settings), inspect_at);
     }
 
     /// `(window, "<display title> — Rowser")` when `tab_id` is the active tab.
@@ -1249,6 +1262,22 @@ impl BrowserController {
             }
 
             UiCommand::OpenDevtools { tab_id } => {
+                // macOS: Chromium's DevTools in-process, so no debugging port is needed.
+                #[cfg(target_os = "macos")]
+                {
+                    let browser = {
+                        let ctrl = this.lock().expect("controller lock poisoned");
+                        tab_id
+                            .clone()
+                            .or_else(|| ctrl.store.state.active_tab_id.clone())
+                            .and_then(|id| ctrl.live_tabs.get(&id))
+                            .and_then(|lt| lt.browser.clone())
+                    };
+                    if let Some(browser) = browser {
+                        Self::show_native_devtools(&browser, None);
+                        return;
+                    }
+                }
                 let (port, active_url, page_title, active_title) = {
                     let ctrl = this.lock().expect("controller lock poisoned");
                     let tab = tab_id
