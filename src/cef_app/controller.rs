@@ -370,7 +370,7 @@ impl BrowserController {
     }
 
     pub fn handle_window_close_request(this: &Arc<Mutex<Self>>) -> i32 {
-        let (browsers_to_close, overlay_to_destroy) = {
+        let (browsers_to_close, overlay_to_destroy, popout_to_close) = {
             let mut ctrl = this.lock().expect("controller lock poisoned");
             let latest = ctrl.store.state.clone();
             ctrl.persist_worker.flush_blocking(&latest);
@@ -394,10 +394,9 @@ impl BrowserController {
                     list.push(b.clone());
                 }
             }
+            let mut popout = None;
             let overlay = if let Some(pip) = ctrl.pip.take() {
-                if let Some(pop) = pip.popout_window {
-                    pop.close();
-                }
+                popout = pip.popout_window;
                 if let Some(b) = pip.bar_browser {
                     let bar_id = b.identifier();
                     list.push(b);
@@ -420,9 +419,12 @@ impl BrowserController {
             if let Some(b) = &ctrl.assistant_browser {
                 list.push(b.clone());
             }
-            (list, overlay)
+            (list, overlay, popout)
         };
 
+        if let Some(pop) = popout_to_close {
+            pop.close();
+        }
         if let Some(overlay) = overlay_to_destroy {
             overlay.destroy();
         }
@@ -1999,7 +2001,23 @@ impl BrowserController {
     /// (allowing it to move outside the browser window bounds and across monitors),
     /// or re-attaches it as an in-window overlay if already detached.
     fn popout_pip_on_ui(this: &Arc<Mutex<Self>>) {
-        let state = {
+        enum Action {
+            None,
+            Reattach {
+                main_win: Window,
+                pop: Window,
+                container: Panel,
+            },
+            Detach {
+                overlay: OverlayController,
+                container: Panel,
+                initial_bounds: Rect,
+            },
+        }
+
+        // Release controller lock before ANY CEF window/overlay calls to prevent
+        // same-thread Mutex deadlock with WindowDelegate::on_window_created.
+        let action = {
             let mut ctrl = this.lock().expect("controller lock poisoned");
             let Some(main_win) = ctrl.window.clone() else {
                 return;
@@ -2008,42 +2026,62 @@ impl BrowserController {
                 return;
             };
             if let Some(pop) = pip.popout_window.take() {
-                // Re-attach back into in-window overlay without reloading video.
-                let mut cv = View::from(&pip.container_panel);
-                pop.remove_child_view(Some(&mut cv));
-                pop.close();
-                if let Some(ov) =
-                    main_win.add_overlay_view(Some(&mut cv), DockingMode::CUSTOM, 1)
-                {
-                    pip.overlay = Some(ov);
-                    true
-                } else {
-                    false
+                Action::Reattach {
+                    main_win,
+                    pop,
+                    container: pip.container_panel.clone(),
                 }
             } else if let Some(ov) = pip.overlay.take() {
                 let win_bounds = main_win.bounds();
                 let ov_bounds = ov.bounds();
-                ov.set_visible(0);
-                ov.destroy();
                 let initial_bounds = Rect {
                     x: win_bounds.x + ov_bounds.x,
                     y: win_bounds.y + ov_bounds.y,
                     width: ov_bounds.width.max(220),
                     height: ov_bounds.height.max(150),
                 };
-                let mut delegate = PipPopoutWindowDelegate::new(
-                    this.clone(),
-                    pip.container_panel.clone(),
+                Action::Detach {
+                    overlay: ov,
+                    container: pip.container_panel.clone(),
                     initial_bounds,
-                );
-                window_create_top_level(Some(&mut delegate));
-                false
+                }
             } else {
-                false
+                Action::None
             }
         };
-        if state {
-            Self::refresh_pip_insets_on_ui(this);
+
+        match action {
+            Action::None => return,
+            Action::Reattach {
+                main_win,
+                pop,
+                container,
+            } => {
+                let mut cv = View::from(&container);
+                pop.remove_child_view(Some(&mut cv));
+                pop.close();
+                if let Some(ov) =
+                    main_win.add_overlay_view(Some(&mut cv), DockingMode::CUSTOM, 1)
+                {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    if let Some(pip) = ctrl.pip.as_mut() {
+                        pip.overlay = Some(ov);
+                    }
+                    drop(ctrl);
+                    Self::refresh_pip_insets_on_ui(this);
+                }
+            }
+            Action::Detach {
+                overlay,
+                container,
+                initial_bounds,
+            } => {
+                overlay.set_visible(0);
+                overlay.destroy();
+                let mut delegate =
+                    PipPopoutWindowDelegate::new(this.clone(), container, initial_bounds);
+                window_create_top_level(Some(&mut delegate));
+            }
         }
         Self::sync_ui_on_ui(this, true);
     }
