@@ -554,7 +554,7 @@ pub fn spawn_agy_turn(
     prompt: String,
     conversation_id: Option<String>,
     action_id_start: u64,
-    screenshot_dir: Option<PathBuf>,
+    screenshot_path: Option<PathBuf>,
     on_event: impl Fn(AssistantEvent) + Send + Sync + 'static,
 ) -> Arc<ActiveAgyRun> {
     let cancelled = Arc::new(AtomicBool::new(false));
@@ -564,8 +564,22 @@ pub fn spawn_agy_turn(
         child: child_slot.clone(),
     });
     let on_event = Arc::new(on_event);
+    let screenshot_dir = screenshot_path
+        .as_ref()
+        .and_then(|p| p.parent())
+        .map(PathBuf::from);
 
     thread::spawn(move || {
+        // Ensure temporary viewport screenshots are removed as soon as the turn ends.
+        struct CleanupFile(Option<PathBuf>);
+        impl Drop for CleanupFile {
+            fn drop(&mut self) {
+                if let Some(path) = self.0.take() {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        }
+        let _cleanup = CleanupFile(screenshot_path);
         let mut cmd = Command::new("agy");
         cmd.arg("--input-format")
             .arg("stream-json")

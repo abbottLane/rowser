@@ -16,6 +16,7 @@ use crate::model::persistence::WorkspacePersistence;
 struct CliOptions {
     data_dir: Option<PathBuf>,
     initial_url: Option<String>,
+    enable_devtools: bool,
     show_help: bool,
 }
 
@@ -23,12 +24,15 @@ fn parse_cli_options() -> CliOptions {
     let mut opts = CliOptions {
         data_dir: None,
         initial_url: None,
+        enable_devtools: false,
         show_help: false,
     };
     let mut iter = std::env::args().skip(1).peekable();
     while let Some(arg) = iter.next() {
         if arg == "--help" || arg == "-h" {
             opts.show_help = true;
+        } else if arg == "--devtools" {
+            opts.enable_devtools = true;
         } else if let Some(val) = arg.strip_prefix("--data-dir=") {
             if !val.is_empty() {
                 opts.data_dir = Some(PathBuf::from(val));
@@ -58,6 +62,7 @@ fn print_help() {
          USAGE:\n  rowser [OPTIONS] [URL]\n\n\
          OPTIONS:\n  --data-dir <PATH>   Override workspace & Chromium profile storage directory\n  \
          --url <URL>         Open URL in a new active tab on launch\n  \
+         --devtools          Enable loopback DevTools remote debugging port for F12\n  \
          -h, --help          Show this help message\n\n\
          KEYBOARD SHORTCUTS:\n  \
          Ctrl+T              New tab\n  \
@@ -140,7 +145,11 @@ fn main() {
             );
         }
 
-        let devtools_port = pick_loopback_devtools_port();
+        let devtools_port = if cli.enable_devtools {
+            pick_loopback_devtools_port()
+        } else {
+            0
+        };
         let controller = BrowserController::new(persistence, cli.initial_url, devtools_port);
         let mut app = RowserApp::new(Some(controller));
 

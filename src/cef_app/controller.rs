@@ -361,6 +361,7 @@ impl BrowserController {
                 run.cancel();
             }
             ctrl.assistant.screenshot_regs.clear();
+            let _ = std::fs::remove_dir_all(&ctrl.assistant.screenshot_dir);
             ctrl.audio.clone()
         };
         audio.stop();
@@ -1261,6 +1262,12 @@ impl BrowserController {
                         tab.map(|t| t.display_title().to_string()).unwrap_or_default(),
                     )
                 };
+                if port == 0 {
+                    eprintln!(
+                        "[rowser] DevTools remote debugging is disabled by default for security. Relaunch with `rowser --devtools` to enable F12 Inspector."
+                    );
+                    return;
+                }
                 // Resolve exact inspector target URL off the UI thread so the browser never
                 // stalls or triggers CEF's Wayland Alloy ChromeBrowserWidget::Init crash.
                 let this_clone = this.clone();
@@ -2806,14 +2813,10 @@ impl BrowserController {
             let conv_id = ctrl.assistant.conversation_id.clone();
             let action_id_start = ctrl.assistant.next_action_id;
             ctrl.assistant.next_action_id += 32;
-            let shot_dir = pending
-                .screenshot_path
-                .as_ref()
-                .map(|_| ctrl.assistant.screenshot_dir.clone());
-            (pending, conv_id, action_id_start, shot_dir)
+            (pending, conv_id, action_id_start)
         };
 
-        let (pending, conv_id, action_id_start, shot_dir) = ready;
+        let (pending, conv_id, action_id_start) = ready;
         let has_shot = pending.screenshot_path.is_some();
         let _ = pending.auto_act;
         let _ = pending.include_dom;
@@ -2840,7 +2843,7 @@ impl BrowserController {
             full_prompt,
             conv_id,
             action_id_start,
-            shot_dir,
+            pending.screenshot_path,
             move |evt| {
                 let mut task = AssistantEventTask::new(this_evt.clone(), evt);
                 post_task(ThreadId::UI, Some(&mut task));
