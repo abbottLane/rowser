@@ -6,6 +6,7 @@
 //! orderly shutdown on `terminate:`.
 
 use std::cell::Cell;
+use std::sync::Mutex;
 
 use cef::application_mac::{CefAppProtocol, CrAppControlProtocol, CrAppProtocol};
 use objc2::{
@@ -19,7 +20,7 @@ use objc2_app_kit::{
     NSApp, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
     NSApplicationTerminateReply, NSEvent, NSEventModifierFlags, NSMenu, NSMenuItem,
 };
-use objc2_foundation::NSString;
+use objc2_foundation::{NSArray, NSString, NSURL};
 
 #[derive(Default)]
 pub struct RowserApplicationIvars {
@@ -107,8 +108,46 @@ define_class!(
         ) -> Bool {
             Bool::YES
         }
+
+        /// Links (and HTML files) opened from other apps while Rowser is the default browser.
+        /// macOS delivers these here, including the link that launched Rowser.
+        #[unsafe(method(application:openURLs:))]
+        unsafe fn application_open_urls(&self, _application: &NSApplication, urls: &NSArray<NSURL>) {
+            for url in urls.iter() {
+                if let Some(s) = url.absoluteString() {
+                    deliver_open_url(s.to_string());
+                }
+            }
+        }
     }
 );
+
+/// Where links opened by other apps go: queued until the browser installs its handler.
+enum OpenUrlSink {
+    Pending(Vec<String>),
+    Ready(Box<dyn Fn(String) + Send>),
+}
+
+static OPEN_URL_SINK: Mutex<OpenUrlSink> = Mutex::new(OpenUrlSink::Pending(Vec::new()));
+
+fn deliver_open_url(url: String) {
+    let mut sink = OPEN_URL_SINK.lock().expect("open-url sink poisoned");
+    match &mut *sink {
+        OpenUrlSink::Pending(queue) => queue.push(url),
+        OpenUrlSink::Ready(handler) => handler(url),
+    }
+}
+
+/// Installs the handler for links opened by other apps and replays any that arrived first.
+pub fn set_open_url_handler(handler: impl Fn(String) + Send + 'static) {
+    let mut sink = OPEN_URL_SINK.lock().expect("open-url sink poisoned");
+    if let OpenUrlSink::Pending(queue) = &mut *sink {
+        for url in queue.drain(..) {
+            handler(url);
+        }
+    }
+    *sink = OpenUrlSink::Ready(Box::new(handler));
+}
 
 impl RowserAppDelegate {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {

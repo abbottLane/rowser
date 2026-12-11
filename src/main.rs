@@ -152,6 +152,12 @@ fn main() {
             0
         };
         let controller = BrowserController::new(persistence, cli.initial_url, devtools_port);
+        #[cfg(target_os = "macos")]
+        {
+            // Links from other apps when Rowser is the default browser.
+            let controller = controller.clone();
+            mac::set_open_url_handler(move |url| BrowserController::open_external_url(&controller, url));
+        }
         let mut app = RowserApp::new(Some(controller));
 
         let ret = execute_process(Some(args.as_main_args()), Some(&mut app), std::ptr::null_mut());

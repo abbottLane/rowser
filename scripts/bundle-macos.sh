@@ -77,6 +77,36 @@ write_plist() {
     local icon_block="$6"
 
     local ui_element=""
+    local browser_block=""
+    if [[ "$is_helper" != "1" ]]; then
+        # Declare http(s) links and HTML files so macOS can make Rowser the default browser.
+        browser_block="    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>Web site URL</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>http</string>
+                <string>https</string>
+            </array>
+        </dict>
+    </array>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>HTML document</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.html</string>
+                <string>public.xhtml</string>
+            </array>
+        </dict>
+    </array>"
+    fi
     if [[ "$is_helper" == "1" ]]; then
         ui_element="    <key>LSUIElement</key>
     <string>1</string>"
@@ -118,6 +148,7 @@ ${icon_block}
     <key>LSMinimumSystemVersion</key>
     <string>11.0</string>
 ${ui_element}
+${browser_block}
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
     <key>NSHighResolutionCapable</key>
