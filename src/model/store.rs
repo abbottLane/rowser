@@ -7,9 +7,9 @@ use uuid::Uuid;
 
 use super::{
     DEFAULT_FOLDER_COLOR, DEFAULT_PIP_CORNER, DEFAULT_PIP_SIZE, DEFAULT_SEARCH_ENGINE_TEMPLATE,
-    DEFAULT_SIDEBAR_WIDTH, DEFAULT_SKIN, Folder, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, NEWTAB_URL,
-    PipState, SCHEMA_VERSION, SETTINGS_URL, SUPPORTED_PIP_CORNERS, SUPPORTED_PIP_SIZES,
-    SUPPORTED_SKINS, Tab, TabRuntimeInfo, WorkspaceSnapshot, WorkspaceState,
+    DEFAULT_SIDEBAR_WIDTH, DEFAULT_SKIN, Folder, GITHUB_TAB_ID, GITHUB_URL, MAX_SIDEBAR_WIDTH,
+    MIN_SIDEBAR_WIDTH, NEWTAB_URL, PipState, SCHEMA_VERSION, SETTINGS_URL, SUPPORTED_PIP_CORNERS,
+    SUPPORTED_PIP_SIZES, SUPPORTED_SKINS, Tab, TabRuntimeInfo, WorkspaceSnapshot, WorkspaceState,
 };
 
 /// Maximum number of recently closed tabs retained for reopen (`Ctrl+Shift+T`).
@@ -160,6 +160,15 @@ impl WorkspaceStore {
             if tab.title.trim().is_empty() {
                 tab.title = default_title_for_url(&tab.url);
             }
+            if tab.is_permanent() {
+                tab.permanent = true;
+                tab.pinned = true;
+                tab.folder_id = None;
+                if tab.id == GITHUB_TAB_ID {
+                    tab.url = GITHUB_URL.to_string();
+                    tab.title = "GitHub PRs".to_string();
+                }
+            }
             true
         });
 
@@ -189,6 +198,52 @@ impl WorkspaceStore {
         }
 
         store
+    }
+
+    /// Ensures the built-in permanent GitHub Pull Requests tab exists as a pinned,
+    /// non-closable tab at the top of the sidebar without changing the active tab.
+    pub fn ensure_permanent_github_tab(&mut self) -> String {
+        if let Some(tab) = self
+            .state
+            .tabs
+            .iter_mut()
+            .find(|t| t.id == GITHUB_TAB_ID || t.url.eq_ignore_ascii_case(GITHUB_URL))
+        {
+            tab.id = GITHUB_TAB_ID.to_string();
+            tab.url = GITHUB_URL.to_string();
+            tab.title = "GitHub PRs".to_string();
+            tab.pinned = true;
+            tab.permanent = true;
+            tab.folder_id = None;
+            tab.custom_title = None;
+            tab.order = 0;
+            self.normalize_tab_container_orders(&None);
+            return GITHUB_TAB_ID.to_string();
+        }
+
+        // Shift existing unfiled tab orders so the permanent GitHub tab sits first.
+        for t in &mut self.state.tabs {
+            if t.folder_id.is_none() {
+                t.order = t.order.saturating_add(1);
+            }
+        }
+
+        self.state.tabs.insert(
+            0,
+            Tab {
+                id: GITHUB_TAB_ID.to_string(),
+                title: "GitHub PRs".to_string(),
+                url: GITHUB_URL.to_string(),
+                favicon_url: None,
+                folder_id: None,
+                pinned: true,
+                order: 0,
+                custom_title: None,
+                permanent: true,
+            },
+        );
+        self.normalize_tab_container_orders(&None);
+        GITHUB_TAB_ID.to_string()
     }
 
     /// Creates a new tab at the end of `folder_id` (or unfiled if `folder_id` is `None` or invalid).
@@ -226,6 +281,7 @@ impl WorkspaceStore {
             pinned: false,
             order: next_order,
             custom_title: None,
+            permanent: false,
         };
         self.state.tabs.push(tab);
         self.normalize_tab_container_orders(&valid_folder_id);
@@ -258,6 +314,14 @@ impl WorkspaceStore {
                 created_fallback_tab: None,
             };
         };
+
+        if self.state.tabs[idx].is_permanent() {
+            return CloseTabResult {
+                closed_tab: None,
+                new_active_tab_id: self.state.active_tab_id.clone(),
+                created_fallback_tab: None,
+            };
+        }
 
         let was_active = self.state.active_tab_id.as_deref() == Some(tab_id);
         let container_folder_id = self.state.tabs[idx].folder_id.clone();
@@ -300,6 +364,9 @@ impl WorkspaceStore {
     /// Clones an existing tab into the same container immediately after the original and activates it.
     pub fn duplicate_tab(&mut self, tab_id: &str) -> Option<Tab> {
         let original = self.tab(tab_id)?.clone();
+        if original.is_permanent() {
+            return None;
+        }
         let container = original.folder_id.clone();
         let sorted_ids = self.sorted_tab_ids_in_container(&container);
         let orig_pos = sorted_ids
@@ -317,6 +384,7 @@ impl WorkspaceStore {
             pinned: original.pinned,
             order: usize::MAX,
             custom_title: original.custom_title,
+            permanent: false,
         };
         self.state.tabs.push(duplicate);
         self.move_tab(&new_id, container, Some(orig_pos + 1));
@@ -357,6 +425,9 @@ impl WorkspaceStore {
         let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == tab_id) else {
             return false;
         };
+        if tab.is_permanent() && !pinned {
+            return false;
+        }
         tab.pinned = pinned;
         true
     }
@@ -369,6 +440,9 @@ impl WorkspaceStore {
         folder_id: Option<String>,
         target_index: Option<usize>,
     ) -> bool {
+        if self.tab(tab_id).is_some_and(Tab::is_permanent) {
+            return false;
+        }
         if let Some(ref fid) = folder_id
             && !self.folder_exists(fid)
         {
@@ -433,6 +507,9 @@ impl WorkspaceStore {
         let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == tab_id) else {
             return false;
         };
+        if tab.is_permanent() {
+            return false;
+        }
         let trimmed = name.trim();
         let next = (!trimmed.is_empty() && trimmed != tab.title).then(|| trimmed.to_string());
         if tab.custom_title == next {
@@ -800,6 +877,7 @@ impl WorkspaceStore {
             auto_pip: self.state.auto_pip,
             pip,
             permission_prompt: None,
+            github: crate::github::GithubSummary::default(),
         }
     }
 
@@ -1222,6 +1300,9 @@ fn default_title_for_url(url: &str) -> String {
     if trimmed.eq_ignore_ascii_case(SETTINGS_URL) {
         return "Settings".to_string();
     }
+    if trimmed.eq_ignore_ascii_case(GITHUB_URL) {
+        return "GitHub PRs".to_string();
+    }
 
     for scheme in ["https://", "http://"] {
         if let Some(rest) = strip_ascii_prefix_ignore_case(trimmed, scheme) {
@@ -1593,6 +1674,7 @@ mod tests {
                 pinned: false,
                 order: 42,
                 custom_title: None,
+                permanent: false,
             }],
             active_tab_id: Some("missing_tab".into()),
             sidebar_collapsed: false,
@@ -1710,5 +1792,40 @@ mod tests {
         }
         assert_eq!(reopened_count, MAX_CLOSED_TABS);
         assert_eq!(last_url, "https://tab5.example");
+    }
+
+    #[test]
+    fn permanent_github_tab_cannot_be_closed_unpinned_moved_or_duplicated() {
+        let mut store = WorkspaceStore::new_default();
+        let initial_active = store.state.active_tab_id.clone();
+
+        let gh_id = store.ensure_permanent_github_tab();
+        assert_eq!(gh_id, GITHUB_TAB_ID);
+        // Ensuring permanent tab preserves existing active tab.
+        assert_eq!(store.state.active_tab_id, initial_active);
+
+        let gh = store.tab(&gh_id).expect("permanent github tab must exist");
+        assert!(gh.pinned);
+        assert!(gh.permanent);
+        assert!(gh.is_permanent());
+        assert_eq!(gh.url, GITHUB_URL);
+        assert_eq!(gh.title, "GitHub PRs");
+
+        // Idempotent when called again.
+        let count_before = store.state.tabs.len();
+        store.ensure_permanent_github_tab();
+        assert_eq!(store.state.tabs.len(), count_before);
+
+        // Cannot close, unpin, duplicate, rename, or move into a folder.
+        let close_res = store.close_tab(&gh_id);
+        assert!(close_res.closed_tab.is_none());
+        assert!(store.tab(&gh_id).is_some());
+        assert!(!store.pin_tab(&gh_id, false));
+        assert!(store.tab(&gh_id).unwrap().pinned);
+        assert!(store.duplicate_tab(&gh_id).is_none());
+        assert!(!store.rename_tab(&gh_id, "Custom"));
+        let folder = store.create_folder("Dev".into(), None, None);
+        assert!(!store.move_tab(&gh_id, Some(folder.id), None));
+        assert!(store.tab(&gh_id).unwrap().folder_id.is_none());
     }
 }

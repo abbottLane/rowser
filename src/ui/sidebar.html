@@ -333,6 +333,51 @@
       font-weight: 500;
     }
 
+    .pinned-card.permanent-gh {
+      grid-column: 1 / -1;
+      border-color: rgba(var(--neon-primary-rgb), 0.25);
+      background: linear-gradient(
+        90deg,
+        rgba(var(--neon-primary-rgb), 0.09),
+        rgba(var(--neon-secondary-rgb), 0.04)
+      );
+    }
+
+    .pinned-card.permanent-gh:hover {
+      border-color: rgba(var(--neon-primary-rgb), 0.55);
+    }
+
+    .pinned-card.permanent-gh.active {
+      border-color: var(--neon-primary);
+      box-shadow: 0 0 12px rgba(var(--neon-primary-rgb), 0.22);
+    }
+
+    .gh-tab-badge {
+      margin-left: auto;
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 800;
+      padding: 1px 6px;
+      border-radius: 99px;
+      border: 1px solid rgba(var(--neon-primary-rgb), 0.38);
+      background: rgba(var(--neon-primary-rgb), 0.14);
+      color: var(--neon-primary);
+      flex-shrink: 0;
+      line-height: 15px;
+    }
+
+    .gh-tab-badge.has-alert {
+      border-color: rgba(255, 77, 109, 0.55);
+      background: rgba(255, 77, 109, 0.18);
+      color: #ff6b86;
+    }
+
+    .gh-tab-badge.has-review {
+      border-color: rgba(var(--neon-secondary-rgb), 0.55);
+      background: rgba(var(--neon-secondary-rgb), 0.16);
+      color: var(--neon-secondary);
+    }
+
     /* Inline Folder Creator */
     .inline-creator {
       background: var(--bg-surface);
@@ -1587,8 +1632,16 @@
         save_status: "saved",
         skin: "neon-deck",
         auto_pip: true,
-        pip: { tab_id: null }
+        pip: { tab_id: null },
+        github: null
       };
+
+      function isPermanentGithubTab(tab) {
+        return Boolean(
+          tab &&
+          (tab.permanent || (tab.url && tab.url.toLowerCase().startsWith("rowser://github")))
+        );
+      }
 
       let eqMode = 0; // 0 = Winamp bars, 1 = smooth cyber wave, 2 = off
       let eqBoost = 0;
@@ -2106,7 +2159,14 @@
         return '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 3l6 6M9 3 3 9"/></svg>';
       }
 
+      function svgGithub() {
+        return '<svg viewBox="0 0 16 16" fill="currentColor" style="width:14px;height:14px;color:var(--neon-primary)"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>';
+      }
+
       function renderFaviconHtml(tab) {
+        if (isPermanentGithubTab(tab)) {
+          return '<span class="favicon-wrap">' + svgGithub() + '</span>';
+        }
         const rt = state.runtime && state.runtime[tab.id];
         if (rt && rt.is_loading) {
           return '<span class="favicon-wrap"><span class="spinner" aria-label="Loading"></span></span>';
@@ -2297,10 +2357,29 @@
             const title = getTabDisplayTitle(tab);
             const rt = state.runtime && state.runtime[tab.id];
             const isUnloaded = rt && rt.loaded === false && !rt.is_loading;
+            const isPermanentGh = isPermanentGithubTab(tab);
+            let ghBadgeHtml = "";
+            if (isPermanentGh && state.github && state.github.status === "ready") {
+              const myN = state.github.my_pr_count || 0;
+              const reqN = state.github.review_requested_count || 0;
+              const revN = state.github.review_total_count || 0;
+              const failN = state.github.failing_ci_count || 0;
+              const totalN = myN + revN;
+              const badgeCls = failN > 0
+                ? "gh-tab-badge has-alert"
+                : reqN > 0
+                  ? "gh-tab-badge has-review"
+                  : "gh-tab-badge";
+              const label = reqN > 0
+                ? myN + " · " + reqN + " rev"
+                : String(totalN);
+              ghBadgeHtml = '<span class="' + badgeCls + '" title="' + myN + ' open PRs, ' + reqN + ' review requested, ' + revN + ' total in review queue">' + label + '</span>';
+            }
             return (
-              '<div class="pinned-card' + (isActive ? " active" : "") + (isUnloaded ? " unloaded" : "") + '" data-tab-id="' + escapeHtml(tab.id) + '" title="' + escapeHtml(getTabTooltip(tab, title)) + '">' +
+              '<div class="pinned-card' + (isPermanentGh ? " permanent-gh" : "") + (isActive ? " active" : "") + (isUnloaded && !isPermanentGh ? " unloaded" : "") + '" data-tab-id="' + escapeHtml(tab.id) + '" title="' + escapeHtml(getTabTooltip(tab, title)) + '">' +
                 renderFaviconHtml(tab) +
                 renderTabTitleHtml(tab, title) +
+                ghBadgeHtml +
               '</div>'
             );
           }).join("");
@@ -2602,6 +2681,20 @@
         const tab = state.tabs.find((t) => t.id === tabId);
         if (!tab) return;
 
+        if (isPermanentGithubTab(tab)) {
+          ctxMenu.innerHTML =
+            '<button type="button" class="ctx-item" data-ctx="gh-refresh" data-id="' + escapeHtml(tab.id) + '">' +
+              '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/><path d="M13.5 2.8v2.7h-2.7"/></svg>' +
+              '<span>Refresh Pull Requests</span>' +
+            '</button>' +
+            '<button type="button" class="ctx-item" data-ctx="gh-open-web" data-id="' + escapeHtml(tab.id) + '">' +
+              '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5h4v4"/><path d="M13.5 2.5 7 9"/><path d="M12 8.5v4a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h4"/></svg>' +
+              '<span>Open github.com/pulls</span>' +
+            '</button>';
+          positionContextMenu(x, y);
+          return;
+        }
+
         const index = buildFolderIndex();
         const flatFolders = flattenFoldersForMenu(index);
 
@@ -2844,13 +2937,16 @@
         }
       });
 
-      // Middle-click to close tab
+      // Middle-click to close tab (skip permanent built-in tabs)
       scrollArea.addEventListener("auxclick", (e) => {
         if (e.button !== 1) return;
         const tabEl = e.target.closest("[data-tab-id]");
         if (tabEl) {
+          const tid = tabEl.getAttribute("data-tab-id");
+          const tab = state.tabs.find((t) => t.id === tid);
+          if (isPermanentGithubTab(tab)) return;
           e.preventDefault();
-          sendCmd({ type: "close_tab", tab_id: tabEl.getAttribute("data-tab-id") });
+          sendCmd({ type: "close_tab", tab_id: tid });
         }
       });
 
@@ -2865,8 +2961,11 @@
         if (e.target.closest("input, .tab-close-btn, .pip-tab-badge")) return;
         const tabEl = e.target.closest("[data-tab-id]");
         if (tabEl) {
+          const tid = tabEl.getAttribute("data-tab-id");
+          const tab = state.tabs.find((t) => t.id === tid);
+          if (isPermanentGithubTab(tab)) return;
           e.stopPropagation();
-          startRenameTab(tabEl.getAttribute("data-tab-id"));
+          startRenameTab(tid);
         }
       });
 
@@ -3009,6 +3108,14 @@
           }
           case "tab-close":
             sendCmd({ type: "close_tab", tab_id: id });
+            closeContextMenu();
+            break;
+          case "gh-refresh":
+            sendCmd({ type: "github_refresh" });
+            closeContextMenu();
+            break;
+          case "gh-open-web":
+            sendCmd({ type: "create_tab", url: "https://github.com/pulls", activate: true });
             closeContextMenu();
             break;
         }
@@ -3271,7 +3378,8 @@
             save_status: data.save_status || "saved",
             skin: data.skin || "neon-deck",
             auto_pip: data.auto_pip !== false,
-            pip: data.pip || { tab_id: null }
+            pip: data.pip || { tab_id: null },
+            github: data.github || null
           };
           applySkinDeck();
           updateDeckLcd();
