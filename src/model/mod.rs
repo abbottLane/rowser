@@ -173,6 +173,8 @@ pub struct PipState {
     pub video_focus: bool,
     pub corner: String,
     pub size: String,
+    #[serde(default)]
+    pub detached: bool,
 }
 
 /// Ephemeral per-tab browser runtime state (never persisted to disk).
@@ -339,6 +341,7 @@ pub enum UiCommand {
         dx: i32,
         dy: i32,
     },
+    PopoutPip,
     OpenSettings,
     SetSearchEngine {
         template: String,
