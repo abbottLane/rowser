@@ -393,7 +393,6 @@
         <span class="title">GEMINI // ANTIGRAVITY</span>
       </div>
       <div class="header-actions">
-        <button id="btn-google" class="icon-btn" title="Open Google Login">LOGIN</button>
         <button id="btn-reset" class="icon-btn" title="New conversation">NEW</button>
         <button id="btn-close" class="icon-btn" title="Collapse panel (Ctrl+Shift+A)">×</button>
       </div>
@@ -574,7 +573,6 @@
 
       document.getElementById('btn-close').addEventListener('click', () => send({ type: 'toggle_assistant' }));
       document.getElementById('btn-reset').addEventListener('click', () => send({ type: 'assistant_reset' }));
-      document.getElementById('btn-google').addEventListener('click', () => send({ type: 'assistant_open_google_login' }));
       elPillGoogle.addEventListener('click', () => send({ type: 'assistant_open_google_login' }));
 
       elSend.addEventListener('click', () => {

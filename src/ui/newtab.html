@@ -603,23 +603,16 @@
       <div class="console-topstrip">
         <img src="rowser://ui/logo.png" alt="Rowser" style="width:20px;height:20px;border-radius:4px;flex-shrink:0;" />
         <span class="cyber-led"></span>
-        <span class="console-brand">ROWSER // DECK 2.099</span>
+        <span class="console-brand">ROWSER</span>
         <span class="winamp-grip"></span>
-        <button type="button" class="console-settings-btn cyber-btn" id="btn-open-settings" title="Open Settings (Ctrl+,)">
-          <svg viewBox="0 0 24 24">
-            <circle cx="12" cy="12" r="3"></circle>
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
-          </svg>
-          <span>SETTINGS</span>
-        </button>
       </div>
 
       <div class="hero-deck-row">
         <div class="lcd-main cyber-lcd">
           <div class="lcd-readout">
-            <span class="lcd-kicker" id="lcd-kicker">CHROMIUM RUST ENGINE // PERSISTENT TAB DECK</span>
+            <span class="lcd-kicker" id="lcd-kicker">NEW TAB</span>
             <div class="lcd-clock" id="lcd-clock">00:00:00</div>
-            <div class="lcd-stats" id="lcd-stats">FOLDERS 00 // CHANNELS 00 // SYNC OK</div>
+            <div class="lcd-stats" id="lcd-stats">0 folders · 0 tabs</div>
           </div>
           <div class="eq-canvas-wrap" id="eq-wrap" title="Click to toggle visualizer mode">
             <canvas id="hero-eq"></canvas>
@@ -645,7 +638,7 @@
     <section>
       <div class="section-head">
         <div class="section-title">
-          <span>PERSISTENT FOLDER BAY</span>
+          <span>Folders</span>
           <span class="section-count" id="folders-count">0</span>
         </div>
         <button type="button" class="new-folder-btn cyber-btn" id="btn-quick-folder">
@@ -727,7 +720,7 @@
       const elQuickSwatches = document.getElementById("quick-swatches");
       const elBtnQuickSave = document.getElementById("btn-quick-save");
       const elBtnQuickCancel = document.getElementById("btn-quick-cancel");
-      const elBtnOpenSettings = document.getElementById("btn-open-settings");
+      const elBtnOpenSettings = null;
       const elLcdKicker = document.getElementById("lcd-kicker");
       const elLcdClock = document.getElementById("lcd-clock");
       const elLcdStats = document.getElementById("lcd-stats");
@@ -882,11 +875,10 @@
         }
         unfiled.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 
-        const pad2 = (n) => String(n).padStart(2, "0");
         elLcdStats.textContent =
-          "FOLDERS " + pad2(folders.length) +
-          " // CHANNELS " + pad2(state.tabs.length) +
-          " // SYNC " + (state.save_status === "error" ? "ERR" : "OK");
+          folders.length + (folders.length === 1 ? " folder · " : " folders · ") +
+          state.tabs.length + (state.tabs.length === 1 ? " tab" : " tabs") +
+          (state.save_status === "error" ? " · sync error" : "");
         elFoldersCount.textContent = String(folders.length);
 
         const cards = folders.map((f) => {
@@ -912,7 +904,7 @@
                 (visible.length > 0
                   ? visible.map(renderTabBtn).join("")
                   : '<div class="card-empty">DROP TABS HERE OR PRESS +</div>') +
-                (extra > 0 ? '<div class="card-more">+ ' + extra + ' MORE CHANNELS</div>' : "") +
+                (extra > 0 ? '<div class="card-more">+ ' + extra + ' more tabs</div>' : "") +
               '</div>' +
             '</article>'
           );
@@ -927,7 +919,7 @@
               '<div class="folder-card-head">' +
                 '<span class="folder-card-led" style="background:var(--neon-secondary)"></span>' +
                 '<div class="folder-card-meta">' +
-                  '<div class="folder-card-name">UNFILED CHANNELS</div>' +
+                  '<div class="folder-card-name">Unfiled Tabs</div>' +
                 '</div>' +
                 '<span class="folder-card-count">' + pad2(unfiled.length) + '</span>' +
                 '<button type="button" class="folder-card-add cyber-btn" data-new-tab-folder="" title="New unfiled tab">+</button>' +
@@ -984,9 +976,11 @@
         sendCmd({ type: "navigate", tab_id: null, input: val });
       });
 
-      elBtnOpenSettings.addEventListener("click", () => {
-        sendCmd({ type: "open_settings" });
-      });
+      if (elBtnOpenSettings) {
+        elBtnOpenSettings.addEventListener("click", () => {
+          sendCmd({ type: "open_settings" });
+        });
+      }
 
       elBtnQuickFolder.addEventListener("click", openQuickCreate);
       elBtnQuickCancel.addEventListener("click", closeQuickCreate);

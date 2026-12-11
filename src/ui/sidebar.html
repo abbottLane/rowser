@@ -1446,14 +1446,8 @@
       <div class="winamp-titlebar">
         <img class="brand-logo" src="rowser://ui/logo.png" alt="Rowser" />
         <span id="deck-led" class="cyber-led"></span>
-        <span class="brand-mono">ROWSER // 2.099</span>
+        <span class="brand-mono">ROWSER</span>
         <span class="winamp-grip"></span>
-        <button id="btn-settings" class="mini-hw-btn cyber-btn" title="Settings &amp; Skins (Ctrl+,)" aria-label="Settings">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="3"/>
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-          </svg>
-        </button>
         <button id="btn-collapse" class="mini-hw-btn cyber-btn" title="Collapse Sidebar (Ctrl+B)" aria-label="Collapse Sidebar">
           <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
             <path d="M10.5 3.5 5.5 8l5 4.5"/>
@@ -1465,7 +1459,7 @@
         <div class="lcd-top-row">
           <div class="lcd-metrics">
             <div class="lcd-clock" id="lcd-clock">00:00:00</div>
-            <div class="lcd-sub" id="lcd-sub">FLD 00 · TAB 00</div>
+            <div class="lcd-sub" id="lcd-sub">0 folders · 0 tabs</div>
           </div>
           <div class="lcd-eq-box" id="lcd-eq-box" title="Click to switch visualizer (Bars / Wave / Off)">
             <canvas id="sidebar-eq"></canvas>
@@ -1483,13 +1477,13 @@
             <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.3a1 1 0 0 1 .78.38l.84 1.04a1 1 0 0 0 .78.38H12.5A1.5 1.5 0 0 1 14 6.3v5.2a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z"/>
             <path d="M8 7.2v3.6M6.2 9h3.6"/>
           </svg>
-          <span>+ FLD</span>
+          <span>+ Folder</span>
         </button>
         <button id="btn-new-tab" class="deck-btn cyber-btn" title="New Tab (Ctrl+T)" aria-label="New Tab">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
             <path d="M8 3.2v9.6M3.2 8h9.6"/>
           </svg>
-          <span>+ TAB</span>
+          <span>+ Tab</span>
         </button>
         <button id="btn-reopen" class="deck-btn cyber-btn" title="Reopen Closed Tab (Ctrl+Shift+T)" aria-label="Reopen Closed Tab" disabled>
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -1504,7 +1498,7 @@
           <circle cx="7" cy="7" r="4.5"/>
           <path d="M10.5 10.5 13.8 13.8"/>
         </svg>
-        <input id="filter-input" class="search-input" type="text" placeholder="FILTER DECK..." autocomplete="off" spellcheck="false" />
+        <input id="filter-input" class="search-input" type="text" placeholder="Filter tabs..." autocomplete="off" spellcheck="false" />
         <button id="filter-clear" class="search-clear" title="Clear filter" aria-label="Clear filter">
           <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
             <path d="M3 3l6 6M9 3 3 9"/>
@@ -1620,7 +1614,7 @@
       const statusText = document.getElementById("status-text");
       const ctxMenu = document.getElementById("ctx-menu");
       const deckLed = document.getElementById("deck-led");
-      const btnSettings = document.getElementById("btn-settings");
+      const btnSettings = null;
       const lcdClock = document.getElementById("lcd-clock");
       const lcdSub = document.getElementById("lcd-sub");
       const lcdTicker = document.getElementById("lcd-ticker");
@@ -1668,7 +1662,7 @@
 
         if (liveAudio.active) {
           const srcLabel = liveAudio.source || "LIVE";
-          lcdSub.textContent = "\u266A " + srcLabel + " \u00B7 TAB " + pad2(state.tabs.length);
+          lcdSub.textContent = "\u266A " + srcLabel + " \u00B7 " + state.tabs.length + " tabs";
           if (liveAudio.track) {
             lcdTicker.textContent = "\u266A " + srcLabel + " :: " + liveAudio.track;
             lcdTicker.title = srcLabel + ": " + liveAudio.track;
@@ -1680,7 +1674,7 @@
           return;
         }
 
-        lcdSub.textContent = "FLD " + pad2(state.folders.length) + " \u00B7 TAB " + pad2(state.tabs.length);
+        lcdSub.textContent = state.folders.length + " folders \u00B7 " + state.tabs.length + " tabs";
 
         if (!activeTab) {
           lcdTicker.textContent = "ROWSER DECK STANDBY";
@@ -1699,9 +1693,11 @@
         }
       }
 
-      btnSettings.addEventListener("click", () => {
-        sendCmd({ type: "open_settings" });
-      });
+      if (btnSettings) {
+        btnSettings.addEventListener("click", () => {
+          sendCmd({ type: "open_settings" });
+        });
+      }
 
       lcdEqBox.addEventListener("click", () => {
         eqMode = (eqMode + 1) % 3;
