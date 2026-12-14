@@ -185,11 +185,15 @@ wrap_client! {
         fn on_process_message_received(
             &self,
             _browser: Option<&mut Browser>,
-            _frame: Option<&mut Frame>,
+            frame: Option<&mut Frame>,
             _source_process: ProcessId,
             message: Option<&mut ProcessMessage>,
         ) -> ::std::os::raw::c_int {
             if let Some(cmd) = parse_cmd_from_process_message(message) {
+                if matches!(cmd, UiCommand::CreateTerminal { .. }) && (self.role != ChromeRole::Sidebar
+                    || !frame.is_some_and(|f| f.is_main() != 0 && CefString::from(&f.url()).to_string() == super::controller::SIDEBAR_URL)) {
+                    return 0;
+                }
                 BrowserController::post_command(&self.controller, cmd);
                 return 1;
             }
@@ -263,9 +267,14 @@ wrap_client! {
     pub struct WebTabClient {
         controller: Arc<Mutex<BrowserController>>,
         tab_id: String,
+        terminal: bool,
     }
 
     impl Client {
+        fn request_handler(&self) -> Option<RequestHandler> {
+            self.terminal.then(TerminalNavigation::new)
+        }
+
         fn display_handler(&self) -> Option<DisplayHandler> {
             Some(WebTabDisplayHandler::new(
                 self.controller.clone(),
@@ -288,6 +297,8 @@ wrap_client! {
         }
 
         fn keyboard_handler(&self) -> Option<KeyboardHandler> {
+            // Linux Ctrl+R, Ctrl+L, Ctrl+W, etc. belong to the foreground job.
+            if self.terminal && cfg!(target_os = "linux") { return None; }
             Some(RowserKeyboardHandler::new(self.controller.clone()))
         }
 
@@ -314,6 +325,19 @@ wrap_client! {
         ) -> ::std::os::raw::c_int {
             if let Some(msg) = message.as_ref() {
                 let name = CefString::from(&msg.name()).to_string();
+                if self.terminal {
+                    if name == PROCESS_MSG_CMD
+                        && let Some(f) = frame.as_deref()
+                        && f.is_main() != 0
+                        && CefString::from(&f.url()).to_string() == crate::model::TERMINAL_URL
+                        && let Some(browser) = browser
+                        && let Some(args) = msg.argument_list().filter(|a| a.size() > 0)
+                    {
+                        BrowserController::terminal_message(&self.controller, &self.tab_id, browser,
+                            &CefString::from(&args.string(0)).to_string());
+                    }
+                    return 1;
+                }
                 // A page's getDisplayMedia asks which screen/window to share (any web page
                 // may ask; it only shows the screen-share prompt).
                 if name == MSG_PICK_DISPLAY_SOURCE {
@@ -352,6 +376,13 @@ wrap_client! {
                     {
                         let turn_id = CefString::from(&args.string(0)).to_string();
                         let json = CefString::from(&args.string(1)).to_string();
+                        if turn_id.starts_with("terminal:") {
+                            if let Some(f) = frame.as_deref().filter(|f| f.is_main() != 0) {
+                                BrowserController::terminal_context(&self.controller, &self.tab_id,
+                                    &CefString::from(&f.url()).to_string(), &turn_id, &json);
+                            }
+                            return 1;
+                        }
                         BrowserController::post_assistant_context_result(
                             &self.controller,
                             turn_id,
@@ -385,10 +416,23 @@ wrap_client! {
                 return 0;
             }
             if let Some(cmd) = parse_cmd_from_process_message(message) {
+                if matches!(cmd, UiCommand::CreateTerminal { .. }) { return 0; }
                 BrowserController::post_command(&self.controller, cmd);
                 return 1;
             }
             0
+        }
+    }
+}
+
+wrap_request_handler! {
+    struct TerminalNavigation;
+    impl RequestHandler {
+        fn on_before_browse(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>,
+            request: Option<&mut Request>, _gesture: i32, _redirect: i32) -> i32 {
+            let allowed = frame.is_some_and(|f| f.is_main() != 0)
+                && request.is_some_and(|r| CefString::from(&r.url()).to_string() == crate::model::TERMINAL_URL);
+            (!allowed).into()
         }
     }
 }

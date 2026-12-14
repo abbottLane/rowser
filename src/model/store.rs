@@ -155,6 +155,9 @@ impl WorkspaceStore {
             {
                 tab.folder_id = None;
             }
+            if tab.url != super::TERMINAL_URL || tab.is_permanent() {
+                tab.terminal_cwd = None;
+            }
             if tab.url.trim().is_empty() {
                 tab.url = NEWTAB_URL.to_string();
             }
@@ -241,6 +244,7 @@ impl WorkspaceStore {
                 order: 0,
                 custom_title: None,
                 permanent: true,
+                terminal_cwd: None,
             },
         );
         self.normalize_tab_container_orders(&None);
@@ -283,6 +287,7 @@ impl WorkspaceStore {
             order: next_order,
             custom_title: None,
             permanent: false,
+            terminal_cwd: None,
         };
         self.state.tabs.push(tab);
         self.normalize_tab_container_orders(&valid_folder_id);
@@ -292,6 +297,17 @@ impl WorkspaceStore {
         }
 
         self.tab(&id).cloned().expect("newly created tab must exist")
+    }
+
+    pub fn create_terminal(&mut self, folder_id: Option<String>, cwd: String) -> String {
+        if let Some(folder) = self.state.folders.iter_mut().find(|f| Some(&f.id) == folder_id.as_ref()) {
+            folder.collapsed = false;
+        }
+        let id = self.create_tab(Some(super::TERMINAL_URL.into()), folder_id, true).id;
+        let tab = self.state.tabs.iter_mut().find(|t| t.id == id).unwrap();
+        tab.title = "Terminal".into();
+        tab.terminal_cwd = Some(cwd);
+        id
     }
 
     /// Activates the given tab ID. Returns `false` if the tab does not exist.
@@ -385,6 +401,7 @@ impl WorkspaceStore {
             pinned: original.pinned,
             order: usize::MAX,
             custom_title: original.custom_title,
+            terminal_cwd: original.terminal_cwd,
             permanent: false,
         };
         self.state.tabs.push(duplicate);
@@ -1701,6 +1718,7 @@ mod tests {
                 folder_id: Some("does_not_exist".into()),
                 pinned: false,
                 order: 42,
+                terminal_cwd: None,
                 custom_title: None,
                 permanent: false,
             }],
@@ -1821,6 +1839,26 @@ mod tests {
         }
         assert_eq!(reopened_count, MAX_CLOSED_TABS);
         assert_eq!(last_url, "https://tab5.example");
+    }
+
+    #[test]
+    fn terminal_metadata_requires_explicit_creation_and_survives_tab_operations() {
+        let mut store = WorkspaceStore::new_default();
+        let ordinary = store.create_tab(Some(crate::model::TERMINAL_URL.into()), None, true);
+        assert!(ordinary.terminal_cwd.is_none());
+        let folder = store.state.folders[0].id.clone();
+        let id = store.create_terminal(Some(folder.clone()), "/tmp".into());
+        assert_eq!(store.tab(&id).unwrap().folder_id.as_ref(), Some(&folder));
+        store.rename_tab(&id, "Agent");
+        store.move_tab(&id, None, None);
+        store.close_tab(&id);
+        store.reopen_closed_tab();
+        let json = serde_json::to_string(&store.state).unwrap();
+        let restored = WorkspaceStore::from_state(serde_json::from_str(&json).unwrap());
+        let tab = restored.active_tab().unwrap();
+        assert_eq!(tab.terminal_cwd.as_deref(), Some("/tmp"));
+        assert_eq!(tab.display_title(), "Agent");
+        assert!(tab.folder_id.is_none());
     }
 
     #[test]

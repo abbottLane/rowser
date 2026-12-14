@@ -25,6 +25,11 @@ pub fn resolve_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     };
 
     match normalized {
+        "/terminal" => Some(("text/html", include_bytes!("terminal.html"))),
+        "/terminal/terminal.js" => Some(("text/javascript", include_bytes!("terminal.js"))),
+        "/terminal/xterm.js" => Some(("text/javascript", include_bytes!("vendor/xterm.js"))),
+        "/terminal/addon-fit.js" => Some(("text/javascript", include_bytes!("vendor/addon-fit.js"))),
+        "/terminal/xterm.css" => Some(("text/css", include_bytes!("vendor/xterm.css"))),
         "/logo.png" | "logo.png" | "/ui/logo.png" | "ui/logo.png" | "/favicon.ico"
         | "favicon.ico" => Some(("image/png", APP_ICON_128_PNG)),
         "/skin.css" | "skin.css" | "/ui/skin.css" | "ui/skin.css" => {

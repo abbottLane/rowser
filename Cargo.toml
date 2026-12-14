@@ -13,6 +13,10 @@ categories = ["web-programming", "gui"]
 helper_name = "rowser"
 
 [dependencies]
+portable-pty = "0.9"
+tempfile = "3.15"
+libc = "0.2"
+base64 = "0.23"
 cef = "=156.6.0"
 cef-dll-sys = "=156.6.0"
 serde = { version = "1.0", features = ["derive"] }
@@ -31,9 +35,6 @@ objc2-app-kit = { version = "0.3.2", features = [
     "NSResponder",
     "NSRunningApplication",
 ] }
-
-[dev-dependencies]
-tempfile = "3.15"
 
 [profile.release]
 opt-level = 3
