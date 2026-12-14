@@ -184,12 +184,27 @@ for suffix in "Helper" "Helper (GPU)" "Helper (Renderer)" "Helper (Plugin)" "Hel
     write_plist "$helper_app/Contents/Info.plist" "$helper_name" "$helper_name" "$helper_id" "1" ""
 done
 
-# The linker's ad-hoc signature on the copied binaries doesn't cover the bundle's
-# Info.plist/resources, so re-sign the assembled bundle (ad-hoc by default) or
-# Finder/Dock launches may be rejected. Set ROWSER_CODESIGN_IDENTITY to use a real identity.
+# Sign the assembled bundle (the linker's ad-hoc signature on the copied binaries doesn't
+# cover Info.plist/resources, so Finder/Dock launches may be rejected otherwise).
+#
+# Ad-hoc signatures change with every build, and macOS privacy permissions (Screen
+# Recording, Camera, Microphone, System Audio Recording) are bound to the signature, so an
+# ad-hoc Rowser loses them on each rebuild. Prefer a stable identity: ROWSER_CODESIGN_IDENTITY
+# if set, else the local "Rowser Local Code Signing" identity created by
+# scripts/create-macos-signing-identity.sh, else ad-hoc.
 if command -v codesign >/dev/null 2>&1; then
-    codesign --force --deep --sign "${ROWSER_CODESIGN_IDENTITY:--}" "$APP_BUNDLE"
+    SIGN_IDENTITY="${ROWSER_CODESIGN_IDENTITY:-}"
+    if [[ -z "$SIGN_IDENTITY" ]] && security find-certificate -c "Rowser Local Code Signing" >/dev/null 2>&1; then
+        SIGN_IDENTITY="Rowser Local Code Signing"
+    fi
+    if [[ -z "$SIGN_IDENTITY" ]]; then
+        SIGN_IDENTITY="-"
+        echo "[rowser] Signing ad-hoc; macOS permissions reset on every rebuild." \
+            "Run ./scripts/create-macos-signing-identity.sh once to keep them." >&2
+    fi
+    codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
     codesign --verify --deep --strict "$APP_BUNDLE"
+    echo "[rowser] Signed with: $([[ "$SIGN_IDENTITY" == "-" ]] && echo ad-hoc || echo "$SIGN_IDENTITY")"
 fi
 
 echo "[rowser] Packaged macOS app bundle at: $APP_BUNDLE"
