@@ -366,6 +366,17 @@
       line-height: 15px;
     }
 
+    .gh-tab-badge.merge-ready {
+      border-color: #38f59a;
+      background: #38f59a;
+      color: #082b1b;
+      white-space: nowrap;
+    }
+
+    .gh-tab-badge.merge-ready + .gh-tab-badge {
+      margin-left: 0;
+    }
+
     .gh-tab-badge.has-alert {
       border-color: rgba(255, 77, 109, 0.55);
       background: rgba(255, 77, 109, 0.18);
@@ -2373,7 +2384,11 @@
               const label = reqN > 0
                 ? myN + " · " + reqN + " rev"
                 : String(totalN);
-              ghBadgeHtml = '<span class="' + badgeCls + '" title="' + myN + ' open PRs, ' + reqN + ' review requested, ' + revN + ' total in review queue">' + label + '</span>';
+              const readyN = state.github.ready_to_merge_count || 0;
+              const readyBadge = readyN > 0
+                ? '<span class="gh-tab-badge merge-ready" title="Approved and ready for you to merge">✓ ' + readyN + ' ready</span>'
+                : '';
+              ghBadgeHtml = readyBadge + '<span class="' + badgeCls + '" title="' + myN + ' open PRs, ' + reqN + ' review requested, ' + revN + ' total in review queue">' + label + '</span>';
             }
             return (
               '<div class="pinned-card' + (isPermanentGh ? " permanent-gh" : "") + (isActive ? " active" : "") + (isUnloaded && !isPermanentGh ? " unloaded" : "") + '" data-tab-id="' + escapeHtml(tab.id) + '" title="' + escapeHtml(getTabTooltip(tab, title)) + '">' +

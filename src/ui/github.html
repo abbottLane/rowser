@@ -972,7 +972,7 @@
         if (isReviewSection && (pr.review_relation === "review_requested" || pr.review_relation === "re_requested")) {
           return "stripe-review";
         }
-        if (pr.review_decision === "APPROVED" && (pr.ci_state === "SUCCESS" || pr.ci_state === "NONE")) {
+        if (pr.ready_to_merge || (isReviewSection && pr.review_decision === "APPROVED" && (pr.ci_state === "SUCCESS" || pr.ci_state === "NONE"))) {
           return "stripe-ok";
         }
         if (pr.ci_state === "PENDING" || pr.ci_state === "EXPECTED" || pr.review_decision === "REVIEW_REQUIRED") {
@@ -1015,7 +1015,9 @@
               '</div>' +
               '<div class="pr-badges">' +
                 (isReviewSection ? relationPillHtml(pr) : "") +
-                reviewDecisionPillHtml(pr.review_decision, pr.is_draft) +
+                (pr.ready_to_merge
+                  ? '<span class="pill pill-pass">✓ READY TO MERGE</span>'
+                  : reviewDecisionPillHtml(pr.review_decision, pr.is_draft)) +
                 ciPillHtml(pr.ci_state) +
                 conflictPill +
               '</div>' +
@@ -1093,7 +1095,8 @@
           return;
         }
 
-        const myFiltered = myAll.filter(matchesFilters);
+        const myFiltered = myAll.filter(matchesFilters)
+          .sort((a, b) => Number(b.ready_to_merge) - Number(a.ready_to_merge));
         const revFiltered = revAll.filter(matchesFilters);
 
         elMyCount.textContent = myFiltered.length === myAll.length

@@ -41,7 +41,8 @@ const PR_GRAPHQL_QUERY: &str = r#"
         mergeable
         headRefName
         baseRefName
-        repository { nameWithOwner }
+        mergeStateStatus
+        repository { nameWithOwner viewerPermission }
         author { login avatarUrl }
         comments { totalCount }
         commits(last: 1) {
@@ -155,6 +156,8 @@ pub struct GithubPr {
     pub ci_state: String,
     /// `MERGEABLE`, `CONFLICTING`, or `UNKNOWN`.
     pub mergeable: String,
+    /// An approved PR in the viewer's author queue that GitHub reports ready to merge.
+    pub ready_to_merge: bool,
     pub created_at: String,
     pub updated_at: String,
     /// `author`, `review_requested`, `re_requested`, or `reviewed`.
@@ -168,6 +171,7 @@ pub struct GithubPr {
 pub struct GithubSummary {
     pub status: String,
     pub my_pr_count: usize,
+    pub ready_to_merge_count: usize,
     pub review_requested_count: usize,
     pub review_total_count: usize,
     pub failing_ci_count: usize,
@@ -219,6 +223,7 @@ impl GithubPrSnapshot {
         GithubSummary {
             status: self.status.clone(),
             my_pr_count: self.my_prs.len(),
+            ready_to_merge_count: self.my_prs.iter().filter(|pr| pr.ready_to_merge).count(),
             review_requested_count,
             review_total_count: self.review_prs.len(),
             failing_ci_count,
@@ -675,6 +680,22 @@ fn parse_pr_nodes(
             .unwrap_or("NONE")
             .to_string();
 
+        // Conflict-free alone is not enough: branch protection, checks, or lack of
+        // write access to the base repo can still prevent the viewer from merging.
+        let ready_to_merge = relation == "author"
+            && !is_draft
+            && review_decision == "APPROVED"
+            && mergeable == "MERGEABLE"
+            && matches!(ci_state.as_str(), "SUCCESS" | "NONE")
+            && matches!(
+                node.get("mergeStateStatus").and_then(Value::as_str),
+                Some("CLEAN" | "HAS_HOOKS")
+            )
+            && matches!(
+                node.pointer("/repository/viewerPermission").and_then(Value::as_str),
+                Some("ADMIN" | "MAINTAIN" | "WRITE")
+            );
+
         let my_review_state = viewer_lower.and_then(|me| {
             node.pointer("/latestReviews/nodes")
                 .and_then(|v| v.as_array())
@@ -707,6 +728,7 @@ fn parse_pr_nodes(
             review_decision,
             ci_state,
             mergeable,
+            ready_to_merge,
             created_at,
             updated_at,
             review_relation: relation.to_string(),
@@ -728,6 +750,34 @@ mod tests {
             Some("{\"data\":{\"viewer\":{\"login\":\"alice\"}}}")
         );
         assert_eq!(extract_json_payload("no json here"), None);
+    }
+
+    #[test]
+    fn ready_to_merge_tracks_only_actionable_authored_prs() {
+        use serde_json::json;
+        let ready = json!({
+            "title": "Feature", "url": "https://github.com/org/repo/pull/1",
+            "isDraft": false, "reviewDecision": "APPROVED", "mergeable": "MERGEABLE",
+            "mergeStateStatus": "CLEAN", "repository": {"viewerPermission": "WRITE"}
+        });
+        // No CI configured is fine when GitHub reports a clean merge state.
+        let mut mine = vec![ready.clone()];
+        for (key, value) in [
+            ("isDraft", json!(true)), ("reviewDecision", json!("REVIEW_REQUIRED")),
+            ("mergeable", json!("CONFLICTING")), ("mergeStateStatus", json!("BLOCKED")),
+            ("mergeStateStatus", json!(null)), ("repository", json!({"viewerPermission":"READ"})),
+            ("commits", json!({"nodes":[{"commit":{"statusCheckRollup":{"state":"PENDING"}}}]})),
+            ("commits", json!({"nodes":[{"commit":{"statusCheckRollup":{"state":"FAILURE"}}}]})),
+        ] {
+            let mut blocked = ready.clone();
+            blocked[key] = value;
+            mine.push(blocked);
+        }
+        let data = json!({"data": {"myPrs": {"nodes": mine}, "reviewedByMe": {"nodes": [ready]}}});
+        let snap = parse_graphql_response(&data.to_string(), 1).unwrap();
+        assert!(snap.my_prs[0].ready_to_merge);
+        assert_eq!(snap.summary().ready_to_merge_count, 1);
+        assert!(!snap.review_prs[0].ready_to_merge);
     }
 
     #[test]
