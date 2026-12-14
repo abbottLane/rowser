@@ -50,6 +50,7 @@ impl WorkspaceStore {
                 auto_pip: true,
                 pip_corner: DEFAULT_PIP_CORNER.to_string(),
                 pip_size: DEFAULT_PIP_SIZE.to_string(),
+                ..WorkspaceState::default()
             },
             closed_tabs: Vec::new(),
         };
@@ -844,6 +845,33 @@ impl WorkspaceStore {
             return false;
         }
         self.state.search_engine_template = trimmed.to_string();
+        true
+    }
+
+    /// Sets the assistant engine; returns false if unchanged.
+    pub fn set_assistant_provider(&mut self, provider: &str) -> bool {
+        if self.state.assistant_provider == provider {
+            return false;
+        }
+        self.state.assistant_provider = provider.to_string();
+        true
+    }
+
+    /// Sets (or with "", clears) an assistant engine's model; returns false if unchanged.
+    pub fn set_assistant_model(&mut self, provider: &str, model: &str) -> bool {
+        let model = model.trim();
+        if model.len() > 200 || model.chars().any(char::is_control) {
+            return false;
+        }
+        let current = self.state.assistant_models.get(provider).map(String::as_str).unwrap_or("");
+        if current == model {
+            return false;
+        }
+        if model.is_empty() {
+            self.state.assistant_models.remove(provider);
+        } else {
+            self.state.assistant_models.insert(provider.to_string(), model.to_string());
+        }
         true
     }
 
@@ -1684,6 +1712,7 @@ mod tests {
             auto_pip: true,
             pip_corner: "mars".into(),
             pip_size: "giant".into(),
+            ..WorkspaceState::default()
         };
 
         let store = WorkspaceStore::from_state(broken);

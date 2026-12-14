@@ -142,6 +142,66 @@
       border-color: rgba(var(--neon-secondary-rgb), 0.45);
       background: rgba(var(--neon-secondary-rgb), 0.1);
     }
+    .engine-row {
+      display: flex;
+      gap: 6px;
+      min-width: 0;
+    }
+    .engine-select,
+    .model-input,
+    .key-input {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      height: 24px;
+      padding: 0 6px;
+      border-radius: 4px;
+      border: 1px solid var(--border-subtle);
+      background: var(--chassis-inset-2);
+      color: var(--text-primary);
+      min-width: 0;
+    }
+    .engine-select {
+      flex: 1 1 60%;
+    }
+    .model-input {
+      flex: 1 1 40%;
+    }
+    .engine-select:focus,
+    .model-input:focus,
+    .key-input:focus {
+      outline: none;
+      border-color: var(--border-strong);
+    }
+    .auth-pill[hidden],
+    .key-row[hidden],
+    .engine-note[hidden],
+    .icon-btn[hidden] {
+      display: none;
+    }
+    .auth-pill.clickable {
+      cursor: pointer;
+    }
+    .key-row {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+    .key-input {
+      flex: 1;
+    }
+    .engine-note {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--lcd-dim);
+    }
+    .engine-note a {
+      color: var(--neon-primary);
+      cursor: pointer;
+      text-decoration: underline;
+    }
+    .engine-note.err {
+      color: var(--neon-secondary);
+    }
     .toggles {
       display: flex;
       flex-wrap: wrap;
@@ -390,7 +450,7 @@
     <div class="header">
       <div class="brand">
         <span id="status-dot" class="dot"></span>
-        <span class="title">GEMINI // ANTIGRAVITY</span>
+        <span class="title" id="title">GEMINI // AGY CLI</span>
       </div>
       <div class="header-actions">
         <button id="btn-reset" class="icon-btn" title="New conversation">NEW</button>
@@ -399,10 +459,24 @@
     </div>
 
     <div class="ctx-bar">
+      <div class="engine-row">
+        <select id="engine" class="engine-select" title="Assistant engine">
+          <option value="gemini">Gemini — Google account (agy)</option>
+        </select>
+        <input id="model" class="model-input" placeholder="model" title="Model (leave blank for the default)" spellcheck="false" autocomplete="off">
+      </div>
       <div class="auth-row">
         <span id="pill-agy" class="auth-pill">AGY: CHECKING…</span>
         <span id="pill-google" class="auth-pill">GOOGLE: CHECKING…</span>
+        <span id="pill-engine" class="auth-pill" hidden></span>
+        <span id="pill-key" class="auth-pill clickable" hidden title="Change or remove the API key">KEY</span>
       </div>
+      <div id="key-row" class="key-row" hidden>
+        <input id="key-input" class="key-input" type="password" spellcheck="false" autocomplete="off" placeholder="API key">
+        <button id="key-save" class="icon-btn">SAVE</button>
+        <button id="key-remove" class="icon-btn" hidden>REMOVE</button>
+      </div>
+      <div id="engine-note" class="engine-note" hidden></div>
       <div id="ctx-url" class="ctx-url">Active tab: waiting...</div>
       <div class="toggles">
         <span id="tog-dom" class="toggle on" title="Attach active tab DOM text, selection & interactive elements">DOM</span>
@@ -413,8 +487,8 @@
 
     <div id="messages" class="messages">
       <div id="empty" class="empty">
-        <h3>READY // AGY LINK</h3>
-        <p>Ask Gemini about what's on screen, attach a screenshot, or tell it to click, fill forms, scroll, and navigate your active tab.</p>
+        <h3 id="empty-title">READY // AGY LINK</h3>
+        <p>Ask the assistant about what's on screen, attach a screenshot, or tell it to click, fill forms, scroll, and navigate your active tab.</p>
         <div class="chips">
           <button class="chip" data-prompt="Summarize what is currently on this page.">Summarize page</button>
           <button class="chip" data-prompt="Explain what I'm looking at in the screenshot.">Explain screen</button>
@@ -425,11 +499,11 @@
 
     <div class="composer">
       <div class="composer-row">
-        <textarea id="prompt" placeholder="Ask Gemini about this page or ask it to act..."></textarea>
+        <textarea id="prompt" placeholder="Ask about this page or ask the assistant to act..."></textarea>
         <button id="btn-send" class="send-btn">SEND</button>
       </div>
       <div class="status-line">
-        <span id="status-text">Idle · Powered by agy CLI</span>
+        <span id="status-text">Idle</span>
         <span>Enter to send · Shift+Enter newline</span>
       </div>
     </div>
@@ -455,6 +529,22 @@
       const togDom = document.getElementById('tog-dom');
       const togShot = document.getElementById('tog-shot');
       const togAuto = document.getElementById('tog-auto');
+      const elTitle = document.getElementById('title');
+      const elEmptyTitle = document.getElementById('empty-title');
+      const elEngine = document.getElementById('engine');
+      const elModel = document.getElementById('model');
+      const elPillEngine = document.getElementById('pill-engine');
+      const elPillKey = document.getElementById('pill-key');
+      const elKeyRow = document.getElementById('key-row');
+      const elKeyInput = document.getElementById('key-input');
+      const elKeySave = document.getElementById('key-save');
+      const elKeyRemove = document.getElementById('key-remove');
+      const elNote = document.getElementById('engine-note');
+
+      // Active engine as last reported by Rowser (see AssistantEvent::Providers).
+      let providers = [];
+      let engine = { id: 'gemini', short: 'GEMINI', engine: 'agy CLI', uses_key: false, action: '' };
+      const idleText = () => 'Idle · Powered by ' + engine.engine;
 
       let includeDom = true;
       let includeShot = true;
@@ -470,6 +560,8 @@
           .replace(/</g, '&lt;')
           .replace(/>/g, '&gt;');
       }
+
+      const escapeAttr = (s) => escapeHtml(s).replace(/"/g, '&quot;');
 
       function renderMarkdown(raw) {
         // Hide raw rowser-action JSON blocks from prose (rendered as interactive cards instead)
@@ -535,7 +627,7 @@
         if (turnEls.has(turnId)) return turnEls.get(turnId);
         const div = document.createElement('div');
         div.className = 'msg assistant';
-        div.innerHTML = '<div class="msg-meta"><span>GEMINI</span><span class="turn-state">streaming…</span></div><div class="body"></div><div class="actions"></div>';
+        div.innerHTML = '<div class="msg-meta"><span>' + escapeHtml(engine.short) + '</span><span class="turn-state">streaming…</span></div><div class="body"></div><div class="actions"></div>';
         elMessages.appendChild(div);
         turnEls.set(turnId, div);
         turnBuffers.set(turnId, '');
@@ -574,6 +666,111 @@
       document.getElementById('btn-close').addEventListener('click', () => send({ type: 'toggle_assistant' }));
       document.getElementById('btn-reset').addEventListener('click', () => send({ type: 'assistant_reset' }));
       elPillGoogle.addEventListener('click', () => send({ type: 'assistant_open_google_login' }));
+
+      function showNote(html, isError) {
+        elNote.innerHTML = html;
+        elNote.classList.toggle('err', !!isError);
+        elNote.hidden = !html;
+      }
+
+      function openTab(url) {
+        send({ type: 'create_tab', url: url, activate: true });
+      }
+
+      elNote.addEventListener('click', (e) => {
+        const a = e.target.closest('a[data-url]');
+        if (a) openTab(a.dataset.url);
+      });
+
+      elEngine.addEventListener('change', () => {
+        showNote('');
+        elKeyRow.hidden = true;
+        send({ type: 'assistant_set_provider', provider: elEngine.value });
+      });
+
+      function saveModel() {
+        const cur = providers.find((p) => p.id === engine.id);
+        if (!cur || cur.model === elModel.value.trim()) return;
+        cur.model = elModel.value.trim();
+        send({ type: 'assistant_set_model', provider: engine.id, model: cur.model });
+      }
+      elModel.addEventListener('change', saveModel);
+      elModel.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          saveModel();
+          elPrompt.focus();
+        }
+      });
+
+      elPillEngine.addEventListener('click', () => {
+        if (engine.action === 'sign_in') {
+          showNote('Starting sign-in…');
+          send({ type: 'assistant_sign_in', provider: engine.id });
+        } else if (engine.action === 'set_key') {
+          elKeyRow.hidden = false;
+          elKeyInput.focus();
+        } else if (engine.action === 'install') {
+          const urls = {
+            claude: 'https://docs.anthropic.com/en/docs/claude-code/setup',
+            codex: 'https://developers.openai.com/codex/cli',
+          };
+          if (urls[engine.id]) openTab(urls[engine.id]);
+        }
+      });
+      elPillKey.addEventListener('click', () => {
+        elKeyRow.hidden = !elKeyRow.hidden;
+        if (!elKeyRow.hidden) elKeyInput.focus();
+      });
+      function saveKey(key) {
+        send({ type: 'assistant_save_key', provider: engine.id, key: key });
+        elKeyInput.value = '';
+        showNote(key ? 'Saving key…' : 'Removing key…');
+      }
+      elKeySave.addEventListener('click', () => {
+        const key = elKeyInput.value.trim();
+        if (key) saveKey(key);
+      });
+      elKeyInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          const key = elKeyInput.value.trim();
+          if (key) saveKey(key);
+        }
+      });
+      elKeyRemove.addEventListener('click', () => saveKey(''));
+
+      function renderEngine() {
+        const isGemini = engine.id === 'gemini';
+        elTitle.textContent = engine.short + ' // ' + engine.engine.toUpperCase();
+        elEmptyTitle.textContent = 'READY // ' + engine.short;
+        elPillAgy.hidden = !isGemini;
+        elPillGoogle.hidden = !isGemini;
+        elPillEngine.hidden = isGemini;
+        if (!isGemini) {
+          let text = engine.status.toUpperCase();
+          if (engine.action === 'sign_in') text += engine.ready ? ' · SWITCH' : ' · SIGN IN';
+          if (engine.action === 'set_key' && !engine.has_key) text += ' · ADD KEY';
+          if (engine.action === 'install') text += ' · HOW TO INSTALL';
+          elPillEngine.textContent = text;
+          elPillEngine.className = 'auth-pill clickable ' + (engine.ready ? 'ok' : 'warn');
+          elPillEngine.title = engine.ready ? engine.status : 'Click to set up';
+        }
+        elPillKey.hidden = !(engine.uses_key && engine.has_key);
+        elKeyRemove.hidden = !engine.has_key;
+        elKeyInput.placeholder = engine.key_placeholder || 'API key';
+        if (engine.uses_key && !engine.has_key) {
+          elKeyRow.hidden = false;
+          if (engine.key_url && elNote.hidden) {
+            showNote('Get a key: <a data-url="' + escapeAttr(engine.key_url) + '">' + escapeHtml(engine.key_url.replace('https://', '')) + '</a>');
+          }
+        } else if (!engine.uses_key) {
+          elKeyRow.hidden = true;
+        }
+        elModel.placeholder = engine.default_model ? engine.default_model : 'default model';
+        if (document.activeElement !== elModel) elModel.value = engine.model || '';
+        if (!busy) elStatus.textContent = idleText();
+      }
 
       elSend.addEventListener('click', () => {
         if (busy) {
@@ -617,7 +814,7 @@
             if (badges.length) {
               msg.querySelector('.msg-meta').insertAdjacentHTML('beforeend', badges.join(''));
             }
-            setBusy(true, 'Gemini thinking…');
+            setBusy(true, engine.short.charAt(0) + engine.short.slice(1).toLowerCase() + ' thinking…');
             break;
           }
           case 'text_delta': {
@@ -629,7 +826,7 @@
             break;
           }
           case 'tool_event': {
-            elStatus.textContent = 'agy tool: ' + evt.name + ' (' + evt.state + ')';
+            elStatus.textContent = 'Tool: ' + evt.name + ' (' + evt.state + ')';
             break;
           }
           case 'turn_done': {
@@ -666,7 +863,7 @@
               actionsBox.appendChild(card);
               actionCards.set(act.action_id, card);
             });
-            setBusy(false, 'Idle · Powered by agy CLI');
+            setBusy(false, idleText());
             scrollBottom();
             break;
           }
@@ -692,7 +889,7 @@
               escapeHtml(evt.message) + '</div>';
             elMessages.appendChild(div);
             elDot.classList.add('err');
-            setBusy(false, 'Error · Check agy CLI');
+            setBusy(false, 'Error · Check ' + engine.engine);
             scrollBottom();
             break;
           }
@@ -722,7 +919,57 @@
               elEmpty.style.display = '';
               elMessages.appendChild(elEmpty);
             }
-            setBusy(false, 'New conversation · Powered by agy CLI');
+            setBusy(false, 'New conversation · Powered by ' + engine.engine);
+            break;
+          }
+          case 'providers': {
+            providers = evt.providers || [];
+            const ids = providers.map((p) => p.id).join(',');
+            if (elEngine.dataset.ids !== ids) {
+              elEngine.textContent = '';
+              for (const p of providers) {
+                const o = document.createElement('option');
+                o.value = p.id;
+                o.textContent = p.label;
+                elEngine.append(o);
+              }
+              elEngine.dataset.ids = ids;
+            }
+            const active = providers.find((p) => p.id === evt.active);
+            if (active) {
+              const switched = engine.id !== active.id;
+              engine = active;
+              elEngine.value = active.id;
+              if (switched) {
+                showNote('');
+                elKeyRow.hidden = true;
+              }
+              renderEngine();
+            }
+            break;
+          }
+          case 'sign_in': {
+            if (evt.provider !== engine.id) break;
+            switch (evt.state) {
+              case 'started':
+              case 'open_url':
+                showNote(escapeHtml(evt.message || 'Finish signing in in the new tab…'));
+                break;
+              case 'url':
+                showNote(escapeHtml(evt.message) + ' <a data-url="' + escapeAttr(evt.url) + '">Open the sign-in page</a>');
+                break;
+              case 'done':
+                showNote('Signed in.');
+                break;
+              case 'key_saved':
+                showNote(escapeHtml(evt.message));
+                elKeyRow.hidden = true;
+                break;
+              case 'failed':
+              case 'key_error':
+                showNote(escapeHtml(evt.message), true);
+                break;
+            }
             break;
           }
         }

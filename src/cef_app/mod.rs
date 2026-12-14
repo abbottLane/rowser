@@ -1,4 +1,5 @@
 pub mod assistant;
+pub mod assistant_providers;
 pub mod controller;
 pub mod display_share;
 pub mod handlers;
