@@ -720,6 +720,38 @@ impl BrowserController {
         Self::sync_ui_on_ui(this, false);
     }
 
+    /// A page called getDisplayMedia (macOS): list screens/windows and show the picker.
+    pub fn handle_display_pick_request(
+        this: &Arc<Mutex<Self>>,
+        tab_id: &str,
+        browser_id: i32,
+        origin: &str,
+        frame: Frame,
+        request_id: i32,
+    ) {
+        #[cfg(target_os = "macos")]
+        {
+            let main_browser = {
+                let ctrl = this.lock().expect("controller lock poisoned");
+                ctrl.toolbar_browser.clone()
+            };
+            let rowser_window =
+                main_browser.as_ref().and_then(super::display_share::window_number_for_browser);
+            let sources = super::display_share::list_sources(rowser_window);
+            {
+                let mut ctrl = this.lock().expect("controller lock poisoned");
+                ctrl.media_permissions
+                    .request_display_pick(tab_id, browser_id, origin, frame, request_id, sources);
+            }
+            Self::sync_ui_on_ui(this, false);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (this, tab_id, browser_id, origin);
+            super::display_share::reply_to_page(&frame, request_id, "");
+        }
+    }
+
     /// CEF dismissed a permission prompt on its own (navigation, closed tab, ...).
     pub fn handle_permission_prompt_dismissed(this: &Arc<Mutex<Self>>, prompt_id: u64) {
         let changed = {
@@ -1344,7 +1376,7 @@ impl BrowserController {
                 Self::sync_ui_on_ui(this, false);
             }
 
-            UiCommand::ResolvePermission { id, allow } => {
+            UiCommand::ResolvePermission { id, allow, source_id } => {
                 let answers = {
                     let mut ctrl = this.lock().expect("controller lock poisoned");
                     #[cfg(target_os = "macos")]
@@ -1352,7 +1384,7 @@ impl BrowserController {
                         // Prompt for macOS Screen Recording permission if Rowser lacks it.
                         super::permissions::ensure_screen_capture_access();
                     }
-                    ctrl.media_permissions.resolve(id, allow)
+                    ctrl.media_permissions.resolve(id, allow, source_id.as_deref())
                 };
                 for (reply, allow) in answers {
                     reply.answer(allow);

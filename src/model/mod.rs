@@ -45,7 +45,8 @@ pub const SUPPORTED_SKINS: &[&str] = &[
 /// Default Window-in-Window docking corner.
 pub const DEFAULT_PIP_CORNER: &str = "bottom-right";
 /// Supported Window-in-Window corners.
-pub const SUPPORTED_PIP_CORNERS: &[&str] = &["bottom-right", "bottom-left", "top-left", "top-right"];
+pub const SUPPORTED_PIP_CORNERS: &[&str] =
+    &["bottom-right", "bottom-left", "top-left", "top-right"];
 /// Default Window-in-Window size preset.
 pub const DEFAULT_PIP_SIZE: &str = "md";
 /// Supported Window-in-Window size presets.
@@ -204,6 +205,16 @@ pub struct TabRuntimeInfo {
     pub can_go_forward: bool,
 }
 
+/// A screen or window offered in the screen-share picker.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ShareSource {
+    /// Chromium desktop media id, e.g. `screen:1:0` or `window:4242:0`.
+    pub id: String,
+    pub label: String,
+    /// `screen`, `browser` (Rowser's own window) or `window`.
+    pub kind: String,
+}
+
 /// A camera/microphone request waiting for the user's answer in the toolbar.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PermissionPrompt {
@@ -216,6 +227,9 @@ pub struct PermissionPrompt {
     /// Screen sharing (getDisplayMedia); shares the entire main screen if allowed.
     #[serde(default)]
     pub screen: bool,
+    /// Screens/windows to choose from (screen-share picker); empty for other prompts.
+    #[serde(default)]
+    pub sources: Vec<ShareSource>,
 }
 
 /// Complete state payload synced to the UI shell via `window.__rowserSync`.
@@ -328,6 +342,9 @@ pub enum UiCommand {
     ResolvePermission {
         id: u64,
         allow: bool,
+        /// Screen-share picker choice (a `ShareSource::id`).
+        #[serde(default)]
+        source_id: Option<String>,
     },
     /// Opens DevTools for `tab_id`, or the active tab when omitted.
     OpenDevtools {
