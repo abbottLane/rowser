@@ -566,12 +566,11 @@ pub fn spawn_login(
         let mut opened = 0usize;
         let mut printed_url_sent = false;
         let status = loop {
-            if cancelled.load(Ordering::Relaxed) || Instant::now() > deadline {
-                if let Ok(mut g) = child_slot.lock()
-                    && let Some(c) = g.as_mut()
-                {
-                    let _ = c.kill();
-                }
+            if (cancelled.load(Ordering::Relaxed) || Instant::now() > deadline)
+                && let Ok(mut g) = child_slot.lock()
+                && let Some(c) = g.as_mut()
+            {
+                let _ = c.kill();
             }
             // URLs the CLI asked `open` to show.
             let urls: Vec<String> = std::fs::read_to_string(&urls_file)
