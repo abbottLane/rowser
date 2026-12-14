@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use super::assistant::{MSG_ASSISTANT_CONTEXT_RESULT, MSG_ASSISTANT_EXEC_JS_RESULT};
 use super::controller::BrowserController;
+use super::display_share::MSG_PICK_DISPLAY_SOURCE;
 use super::permissions::{MediaKinds, PermissionReply};
 use super::pip::MSG_VIDEO_PROBE_RESULT;
 use crate::model::UiCommand;
@@ -306,13 +307,31 @@ wrap_client! {
 
         fn on_process_message_received(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             frame: Option<&mut Frame>,
             _source_process: ProcessId,
             message: Option<&mut ProcessMessage>,
         ) -> ::std::os::raw::c_int {
             if let Some(msg) = message.as_ref() {
                 let name = CefString::from(&msg.name()).to_string();
+                // A page's getDisplayMedia asks which screen/window to share (any web page
+                // may ask; it only shows the screen-share prompt).
+                if name == MSG_PICK_DISPLAY_SOURCE {
+                    if let (Some(browser), Some(frame), Some(args)) =
+                        (browser, frame.as_deref(), msg.argument_list())
+                    {
+                        let url = CefString::from(&frame.url()).to_string();
+                        BrowserController::handle_display_pick_request(
+                            &self.controller,
+                            &self.tab_id,
+                            browser.identifier(),
+                            &url_origin(&url),
+                            frame.clone(),
+                            args.int(0),
+                        );
+                    }
+                    return 1;
+                }
                 if name == MSG_VIDEO_PROBE_RESULT {
                     if let Some(args) = msg.argument_list()
                         && args.size() >= 2
@@ -837,6 +856,17 @@ fn close_popup_on_shortcut(browser: Option<&mut Browser>, event: Option<&KeyEven
         host.close_browser(0);
     }
     true
+}
+
+/// `scheme://host[:port]` of a URL (used to label permission prompts).
+fn url_origin(url: &str) -> String {
+    match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+            format!("{scheme}://{host}")
+        }
+        None => url.to_string(),
+    }
 }
 
 fn is_oauth_or_auth_url(url: &str) -> bool {

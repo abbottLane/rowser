@@ -1,5 +1,6 @@
 pub mod assistant;
 pub mod controller;
+pub mod display_share;
 pub mod handlers;
 pub mod permissions;
 pub mod pip;
@@ -16,9 +17,9 @@ use self::assistant::{
 use self::controller::BrowserController;
 use self::handlers::PROCESS_MSG_CMD;
 use self::pip::{
-    JS_ENTER_PIP_VIDEO_FOCUS, JS_EXIT_PIP_VIDEO_FOCUS, JS_PAUSE_ALL_VIDEOS,
-    JS_PROBE_PLAYING_VIDEO, JS_TOGGLE_PLAY_VIDEO, MSG_PIP_CSS_ENTER, MSG_PIP_CSS_EXIT,
-    MSG_PIP_PAUSE, MSG_PIP_TOGGLE_PLAY, MSG_PROBE_VIDEO, MSG_VIDEO_PROBE_RESULT,
+    JS_ENTER_PIP_VIDEO_FOCUS, JS_EXIT_PIP_VIDEO_FOCUS, JS_PAUSE_ALL_VIDEOS, JS_PROBE_PLAYING_VIDEO,
+    JS_TOGGLE_PLAY_VIDEO, MSG_PIP_CSS_ENTER, MSG_PIP_CSS_EXIT, MSG_PIP_PAUSE, MSG_PIP_TOGGLE_PLAY,
+    MSG_PROBE_VIDEO, MSG_VIDEO_PROBE_RESULT,
 };
 use self::scheme::{register_rowser_scheme_handler, rowser_scheme_options};
 use self::window::RowserWindowDelegate;
@@ -209,6 +210,10 @@ wrap_render_process_handler! {
             context: Option<&mut V8Context>,
         ) {
             let Some(frame) = frame else { return };
+            #[cfg(target_os = "macos")]
+            if let Some(context) = context.as_deref() {
+                display_share::install_in_page(frame, context);
+            }
             let url = CefString::from(&frame.url()).to_string();
             // Only inject the native IPC bridge into trusted rowser:// pages
             if !url.starts_with("rowser://") {
@@ -236,6 +241,10 @@ wrap_render_process_handler! {
             let (Some(frame), Some(msg)) = (frame, message) else {
                 return 0;
             };
+            #[cfg(target_os = "macos")]
+            if display_share::handle_renderer_message(msg) {
+                return 1;
+            }
             let name = CefString::from(&msg.name()).to_string();
 
             match name.as_str() {

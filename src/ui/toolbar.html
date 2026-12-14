@@ -154,6 +154,23 @@
       color: var(--neon-primary);
       font-weight: 600;
     }
+    .perm-source {
+      max-width: 46%;
+      height: 24px;
+      padding: 0 6px;
+      border-radius: 3px;
+      border: 1px solid rgba(var(--neon-primary-rgb), 0.45);
+      background: var(--chassis-bg);
+      color: var(--text-primary);
+      font: inherit;
+      font-size: 12px;
+      flex-shrink: 1;
+      min-width: 120px;
+    }
+    .perm-source[hidden] {
+      display: none;
+    }
+
     .perm-btn {
       height: 24px;
       padding: 0 12px;
@@ -489,6 +506,7 @@
           <path d="M10.4 7l3.8-2.2v6.4L10.4 9"/>
         </svg>
         <span class="perm-text" id="perm-text"></span>
+        <select class="perm-source" id="perm-source" aria-label="What to share" hidden></select>
         <button type="button" class="perm-btn" id="perm-block">Block</button>
         <button type="button" class="perm-btn allow" id="perm-allow">Allow</button>
       </div>
@@ -605,6 +623,7 @@
       const elPermText = document.getElementById("perm-text");
       const elPermAllow = document.getElementById("perm-allow");
       const elPermBlock = document.getElementById("perm-block");
+      const elPermSource = document.getElementById("perm-source");
 
       function flushQueue() {
         if (typeof window.__rowserSend !== "function") return false;
@@ -688,7 +707,11 @@
         try {
           host = new URL(p.origin).host || p.origin;
         } catch (_) {}
-        const ask = p.screen
+        const sources = Array.isArray(p.sources) ? p.sources : [];
+        const picking = p.screen && sources.length > 0;
+        const ask = picking
+          ? "wants to share"
+          : p.screen
           ? "wants to share your screen"
           : "wants to use " + (p.camera && p.microphone
             ? "your camera and microphone"
@@ -698,8 +721,28 @@
         strong.textContent = host;
         elPermText.append(strong, " " + ask);
         elPermText.title = p.origin + " " + ask + (p.screen ? " (shares your entire main screen)" : "");
-        elPermAllow.textContent = p.screen ? "Share entire screen" : "Allow";
+        elPermAllow.textContent = picking ? "Share" : p.screen ? "Share entire screen" : "Allow";
         elPermBlock.textContent = p.screen ? "Cancel" : "Block";
+        elPermSource.hidden = !picking;
+        if (picking && elPermSource.dataset.promptId !== String(p.id)) {
+          // New picker: list screens, then Rowser's window, then other windows.
+          elPermSource.textContent = "";
+          const groups = [["screen", "Screens"], ["browser", "This browser"], ["window", "Other windows"]];
+          for (const [kind, label] of groups) {
+            const items = sources.filter((s) => s.kind === kind);
+            if (!items.length) continue;
+            const group = document.createElement("optgroup");
+            group.label = label;
+            for (const s of items) {
+              const option = document.createElement("option");
+              option.value = s.id;
+              option.textContent = s.label;
+              group.append(option);
+            }
+            elPermSource.append(group);
+          }
+          elPermSource.dataset.promptId = String(p.id);
+        }
         elPermBanner.dataset.promptId = String(p.id);
       }
 
@@ -707,7 +750,9 @@
         const id = Number(elPermBanner.dataset.promptId);
         if (!Number.isFinite(id)) return;
         elPermBanner.classList.remove("open");
-        sendCmd({ type: "resolve_permission", id: id, allow: allow });
+        const cmd = { type: "resolve_permission", id: id, allow: allow };
+        if (!elPermSource.hidden && elPermSource.value) cmd.source_id = elPermSource.value;
+        sendCmd(cmd);
       }
 
       function render() {

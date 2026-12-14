@@ -12,7 +12,13 @@
 use cef::*;
 use std::collections::HashMap;
 
+use std::time::{Duration, Instant};
+
+use super::display_share::{self, DisplaySource};
 use crate::model::PermissionPrompt;
+
+/// How long a picked screen-share source pre-approves the page's follow-up capture request.
+const PICK_APPROVAL_WINDOW: Duration = Duration::from_secs(30);
 
 const MEDIA_AUDIO: u32 = sys::cef_media_access_permission_types_t::CEF_MEDIA_PERMISSION_DEVICE_AUDIO_CAPTURE as u32;
 const MEDIA_VIDEO: u32 = sys::cef_media_access_permission_types_t::CEF_MEDIA_PERMISSION_DEVICE_VIDEO_CAPTURE as u32;
@@ -74,6 +80,9 @@ impl MediaKinds {
 pub enum PermissionReply {
     Media { callback: MediaAccessCallback, mask: u32 },
     Prompt { callback: PermissionPromptCallback, prompt_id: u64 },
+    /// Rowser's own screen-share picker (display_share.rs): answered over IPC with the
+    /// chosen source id, or "" when cancelled.
+    DisplayPick { frame: Frame, request_id: i32, chosen: Option<String> },
 }
 
 impl PermissionReply {
@@ -93,6 +102,10 @@ impl PermissionReply {
             } else {
                 PermissionRequestResult::DENY
             }),
+            Self::DisplayPick { frame, request_id, chosen } => {
+                let source = if allow { chosen.unwrap_or_default() } else { String::new() };
+                display_share::reply_to_page(&frame, request_id, &source);
+            }
         }
     }
 }
@@ -104,6 +117,7 @@ struct Pending {
     origin: String,
     kinds: MediaKinds,
     reply: PermissionReply,
+    sources: Vec<DisplaySource>,
 }
 
 /// Per-origin, per-device answers for this session (`None` = not asked yet).
@@ -139,6 +153,8 @@ pub struct MediaPermissions {
     pending: Vec<Pending>,
     decisions: HashMap<String, Decision>,
     next_id: u64,
+    /// Browsers whose next desktop-capture request was just approved in the picker.
+    picked: HashMap<i32, Instant>,
 }
 
 impl MediaPermissions {
@@ -152,9 +168,45 @@ impl MediaPermissions {
         reply: PermissionReply,
     ) -> Option<(PermissionReply, bool)> {
         let origin = origin_key(origin);
+        if kinds.screen
+            && self
+                .picked
+                .remove(&browser_id)
+                .is_some_and(|at| at.elapsed() < PICK_APPROVAL_WINDOW)
+        {
+            return Some((reply, true)); // the source was just chosen in Rowser's picker
+        }
         if let Some(allow) = self.decisions.get(&origin).and_then(|d| d.verdict(kinds)) {
             return Some((reply, allow));
         }
+        self.push(tab_id, browser_id, origin, kinds, reply, Vec::new());
+        None
+    }
+
+    /// Queues a screen-share picker prompt (always asked, never remembered).
+    pub fn request_display_pick(
+        &mut self,
+        tab_id: &str,
+        browser_id: i32,
+        origin: &str,
+        frame: Frame,
+        request_id: i32,
+        sources: Vec<DisplaySource>,
+    ) {
+        let kinds = MediaKinds { camera: false, microphone: false, screen: true };
+        let reply = PermissionReply::DisplayPick { frame, request_id, chosen: None };
+        self.push(tab_id, browser_id, origin_key(origin), kinds, reply, sources);
+    }
+
+    fn push(
+        &mut self,
+        tab_id: &str,
+        browser_id: i32,
+        origin: String,
+        kinds: MediaKinds,
+        reply: PermissionReply,
+        sources: Vec<DisplaySource>,
+    ) {
         self.next_id += 1;
         self.pending.push(Pending {
             id: self.next_id,
@@ -163,8 +215,8 @@ impl MediaPermissions {
             origin,
             kinds,
             reply,
+            sources,
         });
-        None
     }
 
     /// True if pending prompt `id` is a screen-share request.
@@ -175,12 +227,31 @@ impl MediaPermissions {
     /// Records the user's answer to prompt `id` and returns every pending reply that is
     /// now decided (other camera/mic requests from the same site are answered together;
     /// a screen-share answer applies to that request only).
-    pub fn resolve(&mut self, id: u64, allow: bool) -> Vec<(PermissionReply, bool)> {
+    pub fn resolve(
+        &mut self,
+        id: u64,
+        allow: bool,
+        source_id: Option<&str>,
+    ) -> Vec<(PermissionReply, bool)> {
         let Some(index) = self.pending.iter().position(|p| p.id == id) else {
             return Vec::new();
         };
         if self.pending[index].kinds.screen {
-            return vec![(self.pending.remove(index).reply, allow)];
+            let p = self.pending.remove(index);
+            let mut reply = p.reply;
+            let mut allow = allow;
+            if let PermissionReply::DisplayPick { chosen, .. } = &mut reply {
+                // Only accept a source that was actually offered.
+                let source = source_id.filter(|s| {
+                    display_share::is_valid_source_id(s) && p.sources.iter().any(|o| o.id == *s)
+                });
+                allow &= source.is_some();
+                if allow {
+                    *chosen = source.map(str::to_string);
+                    self.picked.insert(p.browser_id, Instant::now());
+                }
+            }
+            return vec![(reply, allow)];
         }
         let p = &self.pending[index];
         let (origin, kinds) = (p.origin.clone(), p.kinds);
@@ -231,6 +302,7 @@ impl MediaPermissions {
             camera: kinds.camera,
             microphone: kinds.microphone,
             screen: kinds.screen,
+            sources: p.sources.clone(),
         })
     }
 
