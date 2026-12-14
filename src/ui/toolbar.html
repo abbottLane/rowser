@@ -688,14 +688,18 @@
         try {
           host = new URL(p.origin).host || p.origin;
         } catch (_) {}
-        const what = p.camera && p.microphone
-          ? "your camera and microphone"
-          : p.camera ? "your camera" : "your microphone";
+        const ask = p.screen
+          ? "wants to share your screen"
+          : "wants to use " + (p.camera && p.microphone
+            ? "your camera and microphone"
+            : p.camera ? "your camera" : "your microphone");
         elPermText.textContent = "";
         const strong = document.createElement("strong");
         strong.textContent = host;
-        elPermText.append(strong, " wants to use " + what);
-        elPermText.title = p.origin + " wants to use " + what;
+        elPermText.append(strong, " " + ask);
+        elPermText.title = p.origin + " " + ask + (p.screen ? " (shares your entire main screen)" : "");
+        elPermAllow.textContent = p.screen ? "Share entire screen" : "Allow";
+        elPermBlock.textContent = p.screen ? "Cancel" : "Block";
         elPermBanner.dataset.promptId = String(p.id);
       }
 
