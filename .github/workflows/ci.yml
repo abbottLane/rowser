@@ -55,12 +55,18 @@ jobs:
         run: cargo check --locked --release
 
   macos:
-    name: macOS (tests + Apple Silicon app)
+    name: macOS (${{ matrix.task }})
+    # Compile native tests and the ARM64 app in parallel, with independent
+    # caches so the packager can never pick up an Intel CEF framework.
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [tests, arm64-app]
     # Hosted ARM64 jobs frequently time out before acquiring a runner. Test on
     # Intel by default and use Xcode's cross toolchain for the ARM64 release.
     runs-on: ${{ github.event_name == 'workflow_dispatch' && 'macos-26' || 'macos-26-intel' }}
     env:
-      CEF_PATH: ${{ github.workspace }}/.cef-cache/ARM64
+      CEF_PATH: ${{ github.workspace }}/.cef-cache
     steps:
       - uses: actions/checkout@v4
 
@@ -68,32 +74,34 @@ jobs:
         with:
           targets: aarch64-apple-darwin
 
-      - name: Cache native and release CEF distributions
+      - name: Cache CEF binary distribution
         uses: actions/cache@v4
         with:
-          path: .cef-cache
-          key: cef-macos-${{ runner.arch }}-to-arm64-156.0.30
+          path: ${{ env.CEF_PATH }}
+          key: cef-macos-${{ matrix.task == 'arm64-app' && 'arm64' || runner.arch }}-156.0.30
 
       - name: Cache Cargo registry & target
         uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.task }}
 
       - name: Run native unit tests
-        env:
-          # Keep Intel CEF out of the release packager's framework search.
-          CEF_PATH: ${{ github.workspace }}/.cef-cache/${{ runner.arch }}
+        if: matrix.task == 'tests'
         run: cargo test --locked
 
       - name: Build and verify Apple Silicon app
+        if: matrix.task == 'arm64-app'
         env:
           CARGO_BUILD_TARGET: aarch64-apple-darwin
         run: |
           cargo build --locked --release
           ./scripts/bundle-macos.sh --release dist
           contents=dist/Rowser.app/Contents
-          lipo -verify_arch arm64 "$contents/MacOS/Rowser"
-          lipo -verify_arch arm64 "$contents/Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework"
+          lipo "$contents/MacOS/Rowser" -verify_arch arm64
+          lipo "$contents/Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework" -verify_arch arm64
 
       - name: Upload Rowser.app bundle
+        if: matrix.task == 'arm64-app'
         uses: actions/upload-artifact@v4
         with:
           name: Rowser-macos-arm64
