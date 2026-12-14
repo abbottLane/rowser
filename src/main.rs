@@ -4,6 +4,7 @@ mod github;
 #[cfg(target_os = "macos")]
 mod mac;
 mod model;
+mod terminal;
 mod ui;
 mod wake_lock;
 
@@ -95,6 +96,13 @@ fn main() {
     // Handle --help cleanly before initializing CEF.
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     let is_subprocess_hint = raw_args.iter().any(|a| a.starts_with("--type="));
+    if !is_subprocess_hint && std::env::var_os("ROWSER_SOCKET").is_some() {
+        if let Err(e) = terminal::cli(&raw_args) {
+            eprintln!("rowser: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if !is_subprocess_hint && raw_args.iter().any(|a| a == "--help" || a == "-h") {
         print_help();
         return;
@@ -159,7 +167,7 @@ fn main() {
             let controller = controller.clone();
             mac::set_open_url_handler(move |url| BrowserController::open_external_url(&controller, url));
         }
-        let mut app = RowserApp::new(Some(controller));
+        let mut app = RowserApp::new(Some(controller.clone()));
 
         let ret = execute_process(Some(args.as_main_args()), Some(&mut app), std::ptr::null_mut());
         if ret >= 0 {
@@ -193,6 +201,7 @@ fn main() {
         let _app_delegate = mac::setup_app_delegate();
 
         run_message_loop();
+        BrowserController::stop_terminals(&controller);
         shutdown();
     } else {
         // Subprocess (renderer, GPU, utility, zygote, etc.)

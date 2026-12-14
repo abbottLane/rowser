@@ -35,6 +35,30 @@
 
 ---
 
+## Terminal tabs and browser context
+
+Click **+ Terminal** for a login shell in the active tab's sidebar folder, or right-click a folder and choose **New Terminal in Folder**. Rename, drag, pin and switch terminals like other tabs. The folder organizes tabs; it is not a filesystem path. Shells start in your home directory, or inherit the active terminal's last observed directory. Use `cd` to enter a project.
+
+Switching tabs or sleeping background pages leaves jobs running. Closing a terminal ends its PTY. **Reopen** and workspace restore start a fresh shell in the last recorded directory, not the old process. Rowser does not save terminal output or replay commands; normal shell history settings still apply.
+
+### Let an agent read a web page
+
+1. Select text in a browser tab, then switch to a terminal.
+2. Click **Browser access**. Choose the last web tab, the terminal's direct folder (or Unfiled), or all web tabs. Access starts **off** and can be revoked with **Stop sharing**. A single-page grant is tied to that tab and URL. Folder grants follow direct membership and end if the terminal moves to another folder. New shells always start with sharing off.
+3. In the terminal, try `rowser selection`, or tell a shell-capable agent: *Run `rowser selection` and compare the selected error with the current checkout.* No agent-specific plugin is required. If your shell replaces `PATH`, use `"$ROWSER_CLI"` instead of `rowser`.
+
+```sh
+rowser tabs            # JSON: shared HTTP(S) tab IDs, titles, URLs and load state
+rowser selection       # selected text in the last web tab (up to 16k characters)
+rowser read tab_abc    # selection and page text (up to 64k characters) for a shared ID
+```
+
+Both `read` and `selection` accept an optional ID. Without one they use the single shared page or the most recently viewed web tab if it is in scope. Open sleeping pages before reading them. Reads use the main document, not screenshots, cookies or browser storage. The bridge does not navigate, click, type or execute agent-provided scripts.
+
+**Trust boundary:** sharing applies to programs in this shell, not just a specific agent. Page text and URLs can contain private data or misleading instructions. Grant only what the agent needs. The per-terminal Unix socket is local to your OS account; this is not a sandbox for local processes. A shell has your normal computer permissions, and an agent may send what it reads to its provider. Revocation cannot recall data already read.
+
+The terminal UI bundles the MIT-licensed `@xterm/xterm` 6.0.0 and `@xterm/addon-fit` 0.11.0 distributions in `src/ui/vendor/` with their licenses. No CDN or npm installation is needed at runtime.
+
 ## Building on Linux
 
 ### Prerequisites

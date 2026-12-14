@@ -14,6 +14,7 @@ pub use store::{CloseTabResult, WorkspaceStore, normalize_url_input};
 
 /// Internal URL for a fresh Rowser new-tab page.
 pub const NEWTAB_URL: &str = "rowser://newtab";
+pub const TERMINAL_URL: &str = "rowser://terminal/";
 /// Internal URL for the Rowser Settings deck.
 pub const SETTINGS_URL: &str = "rowser://settings";
 /// Internal URL for the permanent GitHub Pull Requests deck.
@@ -119,6 +120,9 @@ pub struct Tab {
     /// Permanent built-in app tab (cannot be closed, unpinned, or moved into folders).
     #[serde(default, skip_serializing_if = "is_false")]
     pub permanent: bool,
+    /// Only sidebar-created terminals have this marker. A URL cannot create a shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_cwd: Option<String>,
 }
 
 fn is_false(v: &bool) -> bool {
@@ -260,6 +264,7 @@ pub struct WorkspaceSnapshot {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UiCommand {
     RequestState,
+    CreateTerminal { folder_id: Option<String> },
     CreateTab {
         #[serde(default)]
         url: Option<String>,

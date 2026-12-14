@@ -1,3 +1,5 @@
+mod terminals;
+
 use cef::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -125,6 +127,7 @@ pub struct BrowserController {
     devtools_port: u16,
     audio: Arc<AudioVisualizerEngine>,
     github: Option<Arc<GithubPoller>>,
+    terminals: terminals::Terminals,
     last_audio_active: bool,
     last_audio_meta: (String, String),
     media_permissions: MediaPermissions,
@@ -178,6 +181,7 @@ impl BrowserController {
             devtools_port,
             audio: AudioVisualizerEngine::start(),
             github: None,
+            terminals: Default::default(),
             last_audio_active: false,
             last_audio_meta: (String::new(), String::new()),
             media_permissions: MediaPermissions::default(),
@@ -411,6 +415,7 @@ impl BrowserController {
             ctrl.toolbar_view = None;
             ctrl.assistant_view = None;
             ctrl.content_panel = None;
+            ctrl.terminals.sessions.clear();
             ctrl.live_tabs.clear();
             ctrl.closing_views.clear();
             ctrl.closing_overlays.clear();
@@ -810,6 +815,10 @@ impl BrowserController {
     pub fn on_tab_address_change(this: &Arc<Mutex<Self>>, tab_id: &str, url: String) {
         let changed = {
             let mut ctrl = this.lock().expect("controller lock poisoned");
+            if ctrl.store.tab(tab_id).is_some_and(|t| t.terminal_cwd.is_some()) { return; }
+            if ctrl.visible_tab_id.as_deref() == Some(tab_id) && terminals::is_web(&url) {
+                ctrl.terminals.last_web = Some(tab_id.into());
+            }
             let changed = ctrl.store.update_tab_url(tab_id, url);
             if changed {
                 ctrl.schedule_persist_locked();
@@ -1025,6 +1034,19 @@ impl BrowserController {
                 Self::sync_github_on_ui(this);
             }
 
+            UiCommand::CreateTerminal { folder_id } => {
+                let id = {
+                    let mut ctrl = this.lock().unwrap();
+                    let cwd = ctrl.store.active_tab().and_then(|t| t.terminal_cwd.clone())
+                        .or_else(|| std::env::var("HOME").ok()).unwrap_or_else(|| "/".into());
+                    let id = ctrl.store.create_terminal(folder_id, cwd);
+                    ctrl.schedule_persist_locked();
+                    id
+                };
+                Self::show_or_spawn_tab_on_ui(this, &id, true);
+                Self::sync_ui_on_ui(this, true);
+            }
+
             UiCommand::CreateTab {
                 url,
                 folder_id,
@@ -1170,8 +1192,8 @@ impl BrowserController {
                     let url = normalize_url_input(&input, &ctrl.store.state.search_engine_template);
                     // Never navigate a permanent built-in tab away from its internal deck:
                     // open a new tab for the requested URL instead.
-                    if ctrl.store.tab(&tid).is_some_and(|t| t.is_permanent())
-                        && !url.eq_ignore_ascii_case(GITHUB_URL)
+                    if ctrl.store.tab(&tid).is_some_and(|t| t.terminal_cwd.is_some()
+                        || (t.is_permanent() && !url.eq_ignore_ascii_case(GITHUB_URL)))
                     {
                         let fresh = ctrl.store.create_tab(Some(url.clone()), None, true);
                         ctrl.schedule_persist_locked();
@@ -1215,6 +1237,7 @@ impl BrowserController {
                     let is_gh = ctrl.store.active_tab().is_some_and(|t| {
                         t.id == GITHUB_TAB_ID || t.url.starts_with(GITHUB_URL)
                     });
+                    if ctrl.store.active_tab().is_some_and(|t| t.terminal_cwd.is_some()) { return; }
                     if is_gh { ctrl.github.clone() } else { None }
                 };
                 if let Some(gh) = gh_poller {
@@ -1489,6 +1512,7 @@ impl BrowserController {
                         .as_ref()
                         .is_some_and(|p| p.tab_id.as_str() == tab_id.as_str());
                     !is_active && !is_pip && ctrl.live_tabs.contains_key(&tab_id)
+                        && ctrl.store.tab(&tab_id).is_some_and(|t| t.terminal_cwd.is_none())
                 };
                 if can_suspend {
                     Self::destroy_live_tabs_on_ui(this, &[tab_id]);
@@ -1505,6 +1529,7 @@ impl BrowserController {
                         .keys()
                         .filter(|id| {
                             Some(id.as_str()) != active && Some(id.as_str()) != pip_id
+                                && ctrl.store.tab(id).is_some_and(|t| t.terminal_cwd.is_none())
                         })
                         .cloned()
                         .collect()
@@ -1933,7 +1958,7 @@ impl BrowserController {
         this.lock().expect("controller lock poisoned").last_pip_wake_probe = None;
         let (existing_pip_tab, is_currently_active, fallback_active_id) = {
             let mut ctrl = this.lock().expect("controller lock poisoned");
-            if ctrl.store.tab(tab_id).is_none() {
+            if ctrl.store.tab(tab_id).is_none_or(|t| t.terminal_cwd.is_some()) {
                 return;
             }
             if ctrl
@@ -2522,6 +2547,7 @@ impl BrowserController {
                 .live_tabs
                 .get(tab_id)
                 .map(|lt| (lt.browser_view.clone(), lt.browser.clone()));
+            if terminals::is_web(&tab_url) { ctrl.terminals.last_web = Some(tab_id.to_string()); }
             ctrl.visible_tab_id = Some(tab_id.to_string());
 
             (
@@ -2630,7 +2656,8 @@ impl BrowserController {
         tab_id: &str,
         url: &str,
     ) -> BrowserView {
-        let mut client = WebTabClient::new(this.clone(), tab_id.to_string());
+        let terminal = this.lock().unwrap().store.tab(tab_id).is_some_and(|t| t.terminal_cwd.is_some());
+        let mut client = WebTabClient::new(this.clone(), tab_id.to_string(), terminal);
         let mut delegate = TabBrowserViewDelegate::new();
         let settings = BrowserSettings {
             background_color: CHROME_BG_COLOR,
@@ -2658,6 +2685,7 @@ impl BrowserController {
             let mut ctrl = this.lock().expect("controller lock poisoned");
             let mut out = Vec::with_capacity(tab_ids.len());
             for id in tab_ids {
+                ctrl.terminals.sessions.remove(id);
                 if ctrl.visible_tab_id.as_deref() == Some(id.as_str()) {
                     ctrl.visible_tab_id = None;
                 }
@@ -3238,11 +3266,9 @@ impl BrowserController {
                 };
                 let active_browser = {
                     let ctrl = this.lock().expect("controller lock poisoned");
-                    ctrl.store
-                        .state
-                        .active_tab_id
-                        .as_deref()
-                        .and_then(|id| ctrl.live_tabs.get(id))
+                    ctrl.store.active_tab()
+                        .filter(|t| t.terminal_cwd.is_none())
+                        .and_then(|t| ctrl.live_tabs.get(&t.id))
                         .and_then(|live| live.browser.clone())
                 };
                 let Some(frame) = active_browser.and_then(|b| b.main_frame()) else {

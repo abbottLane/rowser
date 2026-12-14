@@ -290,7 +290,16 @@ wrap_render_process_handler! {
                         .filter(|a| a.size() > 0)
                         .map(|a| CefString::from(&a.string(0)).to_string())
                         .unwrap_or_default();
-                    let json = eval_js_string_in_frame(frame, JS_EXTRACT_PAGE_CONTEXT)
+                    // Use the assistant's request/reply plumbing, not its broader DOM
+                    // extraction. A selection request never reads the body or form values.
+                    let script = if turn_id.starts_with("terminal:selection:") {
+                        JS_TERMINAL_SELECTION
+                    } else if turn_id.starts_with("terminal:read:") {
+                        JS_TERMINAL_READ
+                    } else {
+                        JS_EXTRACT_PAGE_CONTEXT
+                    };
+                    let json = eval_js_string_in_frame(frame, script)
                         .unwrap_or_else(|| "{}".to_string());
                     let reply_name = CefString::from(MSG_ASSISTANT_CONTEXT_RESULT);
                     if let Some(mut reply) = process_message_create(Some(&reply_name)) {
@@ -334,6 +343,14 @@ wrap_render_process_handler! {
         }
     }
 }
+
+const JS_TERMINAL_SELECTION: &str = r#"JSON.stringify({url: location.href,
+  selection: document.activeElement?.matches('input, textarea') ? '' : String(window.getSelection() || '').slice(0, 16000)
+})"#;
+const JS_TERMINAL_READ: &str = r#"JSON.stringify({url: location.href,
+  selection: document.activeElement?.matches('input, textarea') ? '' : String(window.getSelection() || '').slice(0, 16000),
+  text: (document.body?.innerText || '').slice(0, 64000)
+})"#;
 
 fn eval_js_string_in_frame(frame: &Frame, code: &str) -> Option<String> {
     let ctx = frame.v8_context()?;

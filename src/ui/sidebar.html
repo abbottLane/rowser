@@ -1247,13 +1247,14 @@
     /* Beveled Winamp Hardware Deck Controls */
     .deck-controls {
       display: grid;
-      grid-template-columns: 1fr 1fr auto;
+      grid-template-columns: 1fr .8fr 1.2fr 26px;
       gap: 4px;
     }
 
     .deck-btn {
       height: 26px;
-      padding: 0 8px;
+      white-space: nowrap;
+      padding: 0 2px;
       border-radius: 3px;
       display: inline-flex;
       align-items: center;
@@ -1271,6 +1272,14 @@
       width: 12px;
       height: 12px;
       display: block;
+    }
+
+    @media (max-width: 300px) {
+      .deck-btn:not(#btn-reopen) svg { display: none; }
+      .deck-btn { letter-spacing: 0; }
+    }
+    @media (max-width: 240px) {
+      .deck-btn { font-size: 9px; }
     }
 
     .deck-btn:disabled {
@@ -1540,6 +1549,12 @@
             <path d="M8 3.2v9.6M3.2 8h9.6"/>
           </svg>
           <span>+ Tab</span>
+        </button>
+        <button id="btn-new-terminal" class="deck-btn cyber-btn" title="New terminal in the active folder" aria-label="New Terminal">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2 4l4 4-4 4m6 0h6"/>
+          </svg>
+          <span>+ Terminal</span>
         </button>
         <button id="btn-reopen" class="deck-btn cyber-btn" title="Reopen Closed Tab (Ctrl+Shift+T)" aria-label="Reopen Closed Tab" disabled>
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -2175,6 +2190,9 @@
       }
 
       function renderFaviconHtml(tab) {
+        if (tab.terminal_cwd != null) {
+          return '<span class="favicon-wrap" style="color:var(--neon-primary)"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="1" y="2" width="14" height="12" rx="2"/><path d="M4 5l3 3-3 3m4 0h4"/></svg></span>';
+        }
         if (isPermanentGithubTab(tab)) {
           return '<span class="favicon-wrap">' + svgGithub() + '</span>';
         }
@@ -2339,7 +2357,7 @@
           tabCount + "T · " + folderCount + "F";
 
         const loadedBgCount = state.tabs.reduce((acc, t) => {
-          if (t.id === state.active_tab_id) return acc;
+          if (t.id === state.active_tab_id || t.terminal_cwd != null) return acc;
           const rt = state.runtime && state.runtime[t.id];
           return acc + (rt && rt.loaded ? 1 : 0);
         }, 0);
@@ -2667,6 +2685,10 @@
             '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 3.5v9M3.5 8h9"/></svg>' +
             '<span>New Tab in Folder</span>' +
           '</button>' +
+          '<button type="button" class="ctx-item" data-ctx="folder-new-terminal" data-id="' + escapeHtml(folder.id) + '">' +
+            '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4l4 4-4 4m6 0h6"/></svg>' +
+            '<span>New Terminal in Folder</span>' +
+          '</button>' +
           '<button type="button" class="ctx-item" data-ctx="folder-new-sub" data-id="' + escapeHtml(folder.id) + '">' +
             '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.2l1 1.2h5.8A1.5 1.5 0 0 1 14 5.7v5.8a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z"/><path d="M8 7v3.4M6.3 8.7h3.4"/></svg>' +
             '<span>New Subfolder</span>' +
@@ -2733,8 +2755,8 @@
 
         const rt = state.runtime && state.runtime[tab.id];
         const isPip = Boolean(state.pip && state.pip.tab_id === tab.id);
-        const canSleep = Boolean(!isPip && rt && rt.loaded && tab.id !== state.active_tab_id);
-        const pipItemHtml =
+        const canSleep = Boolean(tab.terminal_cwd == null && !isPip && rt && rt.loaded && tab.id !== state.active_tab_id);
+        const pipItemHtml = tab.terminal_cwd != null ? '' :
           '<button type="button" class="ctx-item" data-ctx="' + (isPip ? "tab-pip-dock" : "tab-pip-open") + '" data-id="' + escapeHtml(tab.id) + '">' +
             '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="10" rx="1.4"/><rect x="7.5" y="7.5" width="5" height="3.8" rx="0.8"/></svg>' +
             '<span>' + (isPip ? "Dock from Window-in-Window" : "Pop Out Window-in-Window") + '</span>' +
@@ -2834,6 +2856,10 @@
 
       // Event Listeners: Header
       btnNewFolder.addEventListener("click", () => openInlineFolderCreator(null));
+      document.getElementById("btn-new-terminal").addEventListener("click", () => {
+        const active = state.tabs.find(t => t.id === state.active_tab_id);
+        sendCmd({ type: "create_terminal", folder_id: active?.folder_id ?? null });
+      });
       btnNewTab.addEventListener("click", () => {
         sendCmd({ type: "create_tab", url: null, folder_id: null, activate: true });
       });
@@ -3055,6 +3081,9 @@
         const id = item.getAttribute("data-id");
 
         switch (action) {
+          case "folder-new-terminal":
+            sendCmd({ type: "create_terminal", folder_id: id });
+            break;
           case "folder-new-tab":
             sendCmd({ type: "create_tab", url: null, folder_id: id, activate: true });
             closeContextMenu();
