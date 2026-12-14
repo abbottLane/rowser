@@ -1,8 +1,9 @@
 (() => {
   'use strict';
   const el = id => document.getElementById(id);
+  const fallbackFonts = '"MesloLGS Nerd Font Mono", "MesloLGS NF", "JetBrainsMono Nerd Font Mono", Menlo, "DejaVu Sans Mono", monospace';
   const term = new Terminal({
-    fontFamily: 'Menlo, "DejaVu Sans Mono", monospace', fontSize: 14,
+    fontFamily: fallbackFonts, fontSize: 14,
     cursorBlink: true, scrollback: 10000, macOptionIsMeta: true,
     theme: { background: '#0b0f16', foreground: '#d9e2ef', cursor: '#6fddf3', selectionBackground: '#355476' }
   });
@@ -35,7 +36,16 @@
     open();
   };
   window.terminalEvent = msg => {
-    if (msg.output) {
+    if (msg.appearance) {
+      const options = msg.appearance;
+      // Ghostty bundles JetBrains Mono. Use an installed Nerd Font when the
+      // bundled font isn't available to Chromium, including Powerline glyphs.
+      const family = options.fontFamily || 'JetBrains Mono';
+      term.options = { ...options, fontFamily: `${CSS.escape(family)}, ${fallbackFonts}` };
+      document.body.style.backgroundColor = options.theme.background;
+      fit.fit();
+      term.refresh(0, term.rows - 1);
+    } else if (msg.output) {
       const bytes = Uint8Array.from(atob(msg.output), c => c.charCodeAt(0));
       term.write(bytes, () => send({type: 'ack'}));
     } else if (msg.exit) {

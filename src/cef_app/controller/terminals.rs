@@ -1,10 +1,11 @@
 //! UI-thread adapter. The terminal renderer can address only its own native session.
 use super::*;
 use crate::model::{TERMINAL_URL, Tab};
-use crate::terminal::{Query, Request, Shell};
+use crate::terminal::{Query, Request, Shell, appearance};
 use base64::prelude::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
@@ -58,6 +59,7 @@ struct Pending {
 
 pub(super) struct Session {
     shell: Shell,
+    appearance: Option<Receiver<Value>>,
     scope: Scope,
     pending: Option<Pending>,
     waiting: bool,
@@ -214,6 +216,7 @@ impl BrowserController {
             if let Some(s) = ctrl.terminals.sessions.get_mut(id) {
                 s.waiting = false;
                 s.shell.resize(cols, rows);
+                s.appearance = Some(appearance::load());
                 s.scope = Scope::Off;
                 s.pending = None;
                 s.status = Value::Null;
@@ -231,6 +234,7 @@ impl BrowserController {
                     id.into(),
                     Session {
                         shell,
+                        appearance: Some(appearance::load()),
                         scope: Scope::Off,
                         pending: None,
                         waiting: false,
@@ -337,6 +341,13 @@ impl BrowserController {
             let Some(browser) = live_tabs.get(id).and_then(|l| l.browser.as_ref()) else {
                 return false;
             };
+            if let Some(rx) = session.appearance.take() {
+                match rx.try_recv() {
+                    Ok(options) => events.push((browser.clone(), json!({"appearance": options}))),
+                    Err(TryRecvError::Empty) => session.appearance = Some(rx),
+                    Err(TryRecvError::Disconnected) => (),
+                }
+            }
             if !session.scope.valid(store, id) {
                 session.scope = Scope::Off;
                 session.pending = None;

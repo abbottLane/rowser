@@ -1,5 +1,7 @@
 //! A terminal owns one login shell and one private, read-only context socket.
 //! Nothing in this module interprets page content as input to the shell.
+pub mod appearance;
+
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -142,7 +144,28 @@ fn size(cols: u16, rows: u16) -> PtySize {
 
 impl Shell {
     pub fn start(cwd: &Path, cols: u16, rows: u16) -> Result<Self, String> {
-        Self::spawn(CommandBuilder::new_default_prog(), cwd, cols, rows)
+        // Ignore the launcher's SHELL (e.g. bash launching Rowser on a zsh
+        // account). portable-pty then resolves the account shell, sets SHELL
+        // and supplies login argv[0]. The PTY makes it interactive, so zsh
+        // loads .zshrc and Oh My Zsh itself, exactly once.
+        let mut cmd = CommandBuilder::new_default_prog();
+        cmd.env_remove("SHELL");
+        // Finder may not supply a locale. Keep Unicode prompt glyphs intact
+        // without overriding an explicit user locale.
+        if ["LANG", "LC_ALL", "LC_CTYPE"]
+            .iter()
+            .all(|key| cmd.get_env(key).is_none_or(|v| v.is_empty()))
+        {
+            cmd.env(
+                "LANG",
+                if cfg!(target_os = "macos") {
+                    "en_US.UTF-8"
+                } else {
+                    "C.UTF-8"
+                },
+            );
+        }
+        Self::spawn(cmd, cwd, cols, rows)
     }
 
     fn spawn(mut cmd: CommandBuilder, cwd: &Path, cols: u16, rows: u16) -> Result<Self, String> {

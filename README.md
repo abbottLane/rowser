@@ -39,6 +39,10 @@
 
 Click **+ Terminal** for a login shell in the active tab's sidebar folder, or right-click a folder and choose **New Terminal in Folder**. Rename, drag, pin and switch terminals like other tabs. The folder organizes tabs; it is not a filesystem path. Shells start in your home directory, or inherit the active terminal's last observed directory. Use `cd` to enter a project.
 
+Rowser uses your OS account's default shell as an interactive login shell, even if the browser was launched from a different shell. Zsh loads your normal `.zshrc`, so Oh My Zsh themes, plugins and aliases work without a separate setup. Rowser does not source or modify your dotfiles itself.
+
+When launched from Ghostty, or from the desktop with a Ghostty config present, Rowser asks Ghostty for its resolved colors, font and cursor settings as each shell starts. Installed Nerd Fonts are used as fallbacks for prompt symbols. Ghostty's bundled fonts aren't necessarily available to Rowser. If Ghostty isn't available, Rowser keeps its built-in terminal palette. Start a new shell to pick up theme changes.
+
 Switching tabs or sleeping background pages leaves jobs running. Closing a terminal ends its PTY. **Reopen** and workspace restore start a fresh shell in the last recorded directory, not the old process. Rowser does not save terminal output or replay commands; normal shell history settings still apply.
 
 ### Let an agent read a web page
