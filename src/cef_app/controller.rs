@@ -1347,6 +1347,11 @@ impl BrowserController {
             UiCommand::ResolvePermission { id, allow } => {
                 let answers = {
                     let mut ctrl = this.lock().expect("controller lock poisoned");
+                    #[cfg(target_os = "macos")]
+                    if allow && ctrl.media_permissions.is_screen_request(id) {
+                        // Prompt for macOS Screen Recording permission if Rowser lacks it.
+                        super::permissions::ensure_screen_capture_access();
+                    }
                     ctrl.media_permissions.resolve(id, allow)
                 };
                 for (reply, allow) in answers {

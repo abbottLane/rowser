@@ -213,6 +213,9 @@ pub struct PermissionPrompt {
     pub origin: String,
     pub camera: bool,
     pub microphone: bool,
+    /// Screen sharing (getDisplayMedia); shares the entire main screen if allowed.
+    #[serde(default)]
+    pub screen: bool,
 }
 
 /// Complete state payload synced to the UI shell via `window.__rowserSync`.

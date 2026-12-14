@@ -1,10 +1,13 @@
-//! Camera / microphone permission requests (e.g. Google Meet's getUserMedia).
+//! Camera / microphone / screen-share permission requests (e.g. Google Meet's
+//! getUserMedia and getDisplayMedia).
 //!
 //! With Alloy-style browsers CEF denies media access unless the client handles it, so
 //! web tabs route both CEF hooks here: `on_show_permission_prompt` (CAMERA_STREAM /
 //! MIC_STREAM content permissions) and `on_request_media_access_permission` (the actual
 //! device capture). Undecided requests wait for the user to answer the toolbar prompt;
-//! answers are remembered per origin until Rowser quits.
+//! camera/mic answers are remembered per origin until Rowser quits. Screen sharing is
+//! asked every time (like Chrome's picker); Alloy-style CEF has no source picker, so an
+//! approved getDisplayMedia shares the entire main screen.
 
 use cef::*;
 use std::collections::HashMap;
@@ -13,6 +16,10 @@ use crate::model::PermissionPrompt;
 
 const MEDIA_AUDIO: u32 = sys::cef_media_access_permission_types_t::CEF_MEDIA_PERMISSION_DEVICE_AUDIO_CAPTURE as u32;
 const MEDIA_VIDEO: u32 = sys::cef_media_access_permission_types_t::CEF_MEDIA_PERMISSION_DEVICE_VIDEO_CAPTURE as u32;
+const DESKTOP_AUDIO: u32 =
+    sys::cef_media_access_permission_types_t::CEF_MEDIA_PERMISSION_DESKTOP_AUDIO_CAPTURE as u32;
+const DESKTOP_VIDEO: u32 =
+    sys::cef_media_access_permission_types_t::CEF_MEDIA_PERMISSION_DESKTOP_VIDEO_CAPTURE as u32;
 const PROMPT_CAMERA: u32 = sys::cef_permission_request_types_t::CEF_PERMISSION_TYPE_CAMERA_STREAM as u32;
 const PROMPT_CAMERA_PTZ: u32 =
     sys::cef_permission_request_types_t::CEF_PERMISSION_TYPE_CAMERA_PAN_TILT_ZOOM as u32;
@@ -23,18 +30,28 @@ const PROMPT_MIC: u32 = sys::cef_permission_request_types_t::CEF_PERMISSION_TYPE
 pub struct MediaKinds {
     pub camera: bool,
     pub microphone: bool,
+    /// getDisplayMedia (screen sharing).
+    pub screen: bool,
 }
 
 impl MediaKinds {
-    /// Device capture bits from `on_request_media_access_permission`. Returns `None` if
-    /// anything else (e.g. desktop/screen capture, which Alloy can't pick) is requested.
+    /// Bits from `on_request_media_access_permission`: device capture (getUserMedia) or
+    /// screen capture (getDisplayMedia, which always includes desktop video). Returns
+    /// `None` for anything else, which keeps CEF's default handling (deny).
     pub fn from_media_mask(mask: u32) -> Option<Self> {
+        if mask & DESKTOP_VIDEO != 0 {
+            if mask & !(DESKTOP_VIDEO | DESKTOP_AUDIO) != 0 {
+                return None;
+            }
+            return Some(Self { camera: false, microphone: false, screen: true });
+        }
         if mask == 0 || mask & !(MEDIA_AUDIO | MEDIA_VIDEO) != 0 {
             return None;
         }
         Some(Self {
             camera: mask & MEDIA_VIDEO != 0,
             microphone: mask & MEDIA_AUDIO != 0,
+            screen: false,
         })
     }
 
@@ -48,6 +65,7 @@ impl MediaKinds {
         Some(Self {
             camera: mask & camera_bits != 0,
             microphone: mask & PROMPT_MIC != 0,
+            screen: false,
         })
     }
 }
@@ -62,6 +80,11 @@ impl PermissionReply {
     /// Must be called without holding the controller lock: CEF may re-enter.
     pub fn answer(self, allow: bool) {
         match self {
+            // getDisplayMedia: grant screen video only (CEF shares the entire main screen;
+            // system audio is skipped). It may return a subset as long as video is in it.
+            Self::Media { callback, mask } if allow && mask & DESKTOP_VIDEO != 0 => {
+                callback.cont(DESKTOP_VIDEO)
+            }
             // getUserMedia requires the allowed set to equal the requested set.
             Self::Media { callback, mask } if allow => callback.cont(mask),
             Self::Media { callback, .. } => callback.cancel(),
@@ -93,6 +116,9 @@ struct Decision {
 impl Decision {
     /// `Some(allowed)` once every requested device has an answer.
     fn verdict(&self, kinds: MediaKinds) -> Option<bool> {
+        if kinds.screen {
+            return None; // screen sharing is never remembered
+        }
         let mut allowed = true;
         for (wanted, answer) in [(kinds.camera, self.camera), (kinds.microphone, self.microphone)] {
             if wanted {
@@ -141,12 +167,22 @@ impl MediaPermissions {
         None
     }
 
+    /// True if pending prompt `id` is a screen-share request.
+    pub fn is_screen_request(&self, id: u64) -> bool {
+        self.pending.iter().any(|p| p.id == id && p.kinds.screen)
+    }
+
     /// Records the user's answer to prompt `id` and returns every pending reply that is
-    /// now decided (other requests from the same site are answered together).
+    /// now decided (other camera/mic requests from the same site are answered together;
+    /// a screen-share answer applies to that request only).
     pub fn resolve(&mut self, id: u64, allow: bool) -> Vec<(PermissionReply, bool)> {
-        let Some(p) = self.pending.iter().find(|p| p.id == id) else {
+        let Some(index) = self.pending.iter().position(|p| p.id == id) else {
             return Vec::new();
         };
+        if self.pending[index].kinds.screen {
+            return vec![(self.pending.remove(index).reply, allow)];
+        }
+        let p = &self.pending[index];
         let (origin, kinds) = (p.origin.clone(), p.kinds);
         let decision = self.decisions.entry(origin).or_default();
         if kinds.camera {
@@ -180,9 +216,13 @@ impl MediaPermissions {
         let tab_id = tab_id?;
         let p = self.pending.iter().find(|p| p.tab_id == tab_id)?;
         let mut kinds = p.kinds;
-        for other in self.pending.iter().filter(|o| o.tab_id == tab_id && o.origin == p.origin) {
-            kinds.camera |= other.kinds.camera;
-            kinds.microphone |= other.kinds.microphone;
+        if !kinds.screen {
+            for other in self.pending.iter().filter(|o| {
+                o.tab_id == tab_id && o.origin == p.origin && !o.kinds.screen
+            }) {
+                kinds.camera |= other.kinds.camera;
+                kinds.microphone |= other.kinds.microphone;
+            }
         }
         Some(PermissionPrompt {
             id: p.id,
@@ -190,6 +230,7 @@ impl MediaPermissions {
             origin: p.origin.clone(),
             camera: kinds.camera,
             microphone: kinds.microphone,
+            screen: kinds.screen,
         })
     }
 
@@ -210,6 +251,28 @@ impl MediaPermissions {
     }
 }
 
+/// macOS: makes sure Rowser may record the screen before a share starts. Without the
+/// Screen Recording permission the capture fails ("Could not start video source"), and
+/// recent macOS no longer lets apps prompt for it, so if it's missing, register the
+/// request and open System Settings > Privacy & Security > Screen & System Audio
+/// Recording, where the user can enable Rowser (it takes effect after Rowser restarts).
+/// Returns whether access is currently granted.
+#[cfg(target_os = "macos")]
+pub fn ensure_screen_capture_access() -> bool {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGPreflightScreenCaptureAccess() -> bool;
+        fn CGRequestScreenCaptureAccess() -> bool;
+    }
+    if unsafe { CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() } {
+        return true;
+    }
+    let _ = std::process::Command::new("open")
+        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+        .spawn();
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,19 +281,23 @@ mod tests {
     fn masks_map_to_devices_and_reject_other_permissions() {
         assert_eq!(
             MediaKinds::from_media_mask(MEDIA_AUDIO | MEDIA_VIDEO),
-            Some(MediaKinds { camera: true, microphone: true })
+            Some(MediaKinds { camera: true, microphone: true, screen: false })
         );
         assert_eq!(
             MediaKinds::from_media_mask(MEDIA_AUDIO),
-            Some(MediaKinds { camera: false, microphone: true })
+            Some(MediaKinds { camera: false, microphone: true, screen: false })
         );
-        let desktop = sys::cef_media_access_permission_types_t::CEF_MEDIA_PERMISSION_DESKTOP_VIDEO_CAPTURE as u32;
-        assert_eq!(MediaKinds::from_media_mask(desktop | MEDIA_AUDIO), None);
+        let screen = Some(MediaKinds { camera: false, microphone: false, screen: true });
+        assert_eq!(MediaKinds::from_media_mask(DESKTOP_VIDEO), screen);
+        assert_eq!(MediaKinds::from_media_mask(DESKTOP_VIDEO | DESKTOP_AUDIO), screen);
+        // Desktop audio alone or mixed with device capture isn't a valid getDisplayMedia.
+        assert_eq!(MediaKinds::from_media_mask(DESKTOP_AUDIO), None);
+        assert_eq!(MediaKinds::from_media_mask(DESKTOP_VIDEO | MEDIA_AUDIO), None);
         assert_eq!(MediaKinds::from_media_mask(0), None);
 
         assert_eq!(
             MediaKinds::from_prompt_mask(PROMPT_CAMERA_PTZ | PROMPT_MIC),
-            Some(MediaKinds { camera: true, microphone: true })
+            Some(MediaKinds { camera: true, microphone: true, screen: false })
         );
         let notifications = sys::cef_permission_request_types_t::CEF_PERMISSION_TYPE_NOTIFICATIONS as u32;
         assert_eq!(MediaKinds::from_prompt_mask(notifications), None);
@@ -239,8 +306,9 @@ mod tests {
 
     #[test]
     fn decisions_combine_per_device() {
-        let both = MediaKinds { camera: true, microphone: true };
-        let mic = MediaKinds { camera: false, microphone: true };
+        let both = MediaKinds { camera: true, microphone: true, screen: false };
+        let mic = MediaKinds { camera: false, microphone: true, screen: false };
+        let screen = MediaKinds { camera: false, microphone: false, screen: true };
         let undecided = Decision::default();
         assert_eq!(undecided.verdict(both), None);
         let mic_only = Decision { camera: None, microphone: Some(true) };
@@ -248,6 +316,9 @@ mod tests {
         assert_eq!(mic_only.verdict(both), None);
         let camera_blocked = Decision { camera: Some(false), microphone: Some(true) };
         assert_eq!(camera_blocked.verdict(both), Some(false));
+        // Screen sharing is never auto-answered from camera/mic decisions.
+        let all_allowed = Decision { camera: Some(true), microphone: Some(true) };
+        assert_eq!(all_allowed.verdict(screen), None);
         assert_eq!(origin_key("HTTPS://meet.google.com/"), "https://meet.google.com");
     }
 }
