@@ -16,8 +16,10 @@ elif [[ "${1:-}" == "--release" ]]; then
     shift
 fi
 
-OUT_DIR="${1:-$REPO_DIR/target/$PROFILE}"
-BIN="$REPO_DIR/target/$PROFILE/rowser"
+# Cargo adds a target-triple directory when an explicit target is selected.
+BUILD_DIR="$REPO_DIR/target/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}$PROFILE"
+OUT_DIR="${1:-$BUILD_DIR}"
+BIN="$BUILD_DIR/rowser"
 VERSION="${ROWSER_VERSION:-0.1.0}"
 BUNDLE_ID="io.rowser.browser"
 
