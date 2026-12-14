@@ -18,6 +18,7 @@ use super::window::{
     open_alloy_popup_url,
 };
 use crate::audio::AudioVisualizerEngine;
+use crate::wake_lock::DisplayWakeLock;
 use crate::github::GithubPoller;
 use crate::model::persistence::{AsyncPersistenceWorker, WorkspacePersistence};
 use crate::model::store::{WorkspaceStore, normalize_url_input};
@@ -127,6 +128,10 @@ pub struct BrowserController {
     last_audio_active: bool,
     last_audio_meta: (String, String),
     media_permissions: MediaPermissions,
+    /// Held while a PiP video plays, like Chrome's PiP "Video Wake Lock" (see wake_lock.rs).
+    pip_wake_lock: DisplayWakeLock,
+    /// When the PiP tab was last asked whether its video is playing (`None` = probe now).
+    last_pip_wake_probe: Option<std::time::Instant>,
 }
 
 impl BrowserController {
@@ -176,6 +181,8 @@ impl BrowserController {
             last_audio_active: false,
             last_audio_meta: (String::new(), String::new()),
             media_permissions: MediaPermissions::default(),
+            pip_wake_lock: DisplayWakeLock::default(),
+            last_pip_wake_probe: None,
         }))
     }
 
@@ -398,6 +405,7 @@ impl BrowserController {
             let latest = ctrl.store.state.clone();
             ctrl.persist_worker.flush_blocking(&latest);
             ctrl.pip = None;
+            ctrl.pip_wake_lock.release();
             ctrl.window = None;
             ctrl.sidebar_view = None;
             ctrl.toolbar_view = None;
@@ -1837,6 +1845,16 @@ impl BrowserController {
         tab_id: &str,
         playing: bool,
     ) {
+        {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            if ctrl.pip.as_ref().is_some_and(|p| p.tab_id == tab_id) {
+                if playing {
+                    ctrl.pip_wake_lock.acquire("Rowser: video playing in Picture-in-Picture");
+                } else {
+                    ctrl.pip_wake_lock.release();
+                }
+            }
+        }
         let (should_auto_pip, hide_target) = {
             let ctrl = this.lock().expect("controller lock poisoned");
             let is_still_inactive = ctrl.visible_tab_id.as_deref() != Some(tab_id);
@@ -1875,6 +1893,7 @@ impl BrowserController {
     /// Pops `tab_id` into a floating Window-in-Window Overlay inside the main Rowser window
     /// by reparenting its live Chromium `BrowserView` (zero reload, zero dropped frames).
     fn enter_pip_on_ui(this: &Arc<Mutex<Self>>, tab_id: &str, switch_away_if_active: bool) {
+        this.lock().expect("controller lock poisoned").last_pip_wake_probe = None;
         let (existing_pip_tab, is_currently_active, fallback_active_id) = {
             let mut ctrl = this.lock().expect("controller lock poisoned");
             if ctrl.store.tab(tab_id).is_none() {
@@ -2096,6 +2115,7 @@ impl BrowserController {
             let Some(pip) = ctrl.pip.take() else {
                 return;
             };
+            ctrl.pip_wake_lock.release();
             let lt = ctrl.live_tabs.get(&pip.tab_id);
             let bv = lt.map(|l| l.browser_view.clone());
             let b = lt.and_then(|l| l.browser.clone());
@@ -3218,7 +3238,32 @@ impl BrowserController {
         post_delayed_task(ThreadId::UI, Some(&mut task), delay_ms);
     }
 
+    /// Every few seconds, asks the PiP tab whether its video is playing; the answer
+    /// (handle_video_probe_result_on_ui) takes or releases the display wake lock.
+    fn tick_pip_wake_lock_on_ui(this: &Arc<Mutex<Self>>) {
+        const PROBE_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+        let probe = {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            let Some(pip_tab) = ctrl.pip.as_ref().map(|p| p.tab_id.clone()) else {
+                ctrl.pip_wake_lock.release();
+                return;
+            };
+            if ctrl.last_pip_wake_probe.is_some_and(|t| t.elapsed() < PROBE_EVERY) {
+                return;
+            }
+            ctrl.last_pip_wake_probe = Some(std::time::Instant::now());
+            ctrl.live_tabs
+                .get(&pip_tab)
+                .and_then(|lt| lt.browser.clone())
+                .map(|b| (b, pip_tab))
+        };
+        if let Some((browser, tab_id)) = probe {
+            send_renderer_signal(&browser, MSG_PROBE_VIDEO, Some(&tab_id));
+        }
+    }
+
     fn tick_audio_visualizer_on_ui(this: &Arc<Mutex<Self>>) {
+        Self::tick_pip_wake_lock_on_ui(this);
         let (audio, targets) = {
             let ctrl = this.lock().expect("controller lock poisoned");
             if ctrl.window.is_none() || ctrl.is_closing {

@@ -5,6 +5,7 @@ mod github;
 mod mac;
 mod model;
 mod ui;
+mod wake_lock;
 
 use cef::*;
 use std::net::TcpListener;
