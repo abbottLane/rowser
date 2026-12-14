@@ -162,6 +162,12 @@ pub struct WorkspaceState {
     pub pip_corner: String,
     #[serde(default = "default_pip_size")]
     pub pip_size: String,
+    /// Assistant panel engine (`gemini`, `claude`, `codex`, `anthropic`, `openai`, `openrouter`).
+    #[serde(default = "default_assistant_provider")]
+    pub assistant_provider: String,
+    /// Model per assistant engine; missing/empty = the engine's default.
+    #[serde(default)]
+    pub assistant_models: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for WorkspaceState {
@@ -178,8 +184,14 @@ impl Default for WorkspaceState {
             auto_pip: true,
             pip_corner: DEFAULT_PIP_CORNER.to_string(),
             pip_size: DEFAULT_PIP_SIZE.to_string(),
+            assistant_provider: default_assistant_provider(),
+            assistant_models: Default::default(),
         }
     }
+}
+
+fn default_assistant_provider() -> String {
+    "gemini".to_string()
 }
 
 /// Ephemeral Window-in-Window (PiP Mini Deck) state synced to the UI chrome.
@@ -407,4 +419,21 @@ pub enum UiCommand {
         action_json: String,
     },
     AssistantOpenGoogleLogin,
+    /// Switch the assistant engine (starts a new conversation).
+    AssistantSetProvider {
+        provider: String,
+    },
+    AssistantSetModel {
+        provider: String,
+        model: String,
+    },
+    /// Save an API key for an API-key engine (empty key = remove).
+    AssistantSaveKey {
+        provider: String,
+        key: String,
+    },
+    /// Run the engine's account sign-in (Claude Code / Codex login, Google for Gemini).
+    AssistantSignIn {
+        provider: String,
+    },
 }

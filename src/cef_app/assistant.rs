@@ -166,6 +166,19 @@ pub enum AssistantEvent {
         agy_ready: bool,
         google_signed_in: bool,
     },
+    /// Engines the panel can switch between, and which one is active.
+    Providers {
+        active: String,
+        providers: Vec<super::assistant_providers::ProviderInfo>,
+    },
+    /// Progress of a Claude Code / Codex account sign-in (`started`, `open_url`, `url`,
+    /// `done`, `failed`) or of saving an API key (`key_saved`, `key_error`).
+    SignIn {
+        provider: String,
+        state: String,
+        message: String,
+        url: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -342,6 +355,15 @@ pub fn build_action_js(payload: &ActionPayload) -> Option<String> {
     }
 }
 
+/// How the viewport screenshot reaches the model.
+pub enum ScreenshotRef<'a> {
+    None,
+    /// Saved to a file the model can read (agy, Claude Code).
+    File(&'a std::path::Path),
+    /// Attached to the message as an image (Codex, API engines).
+    Attached,
+}
+
 /// Composes the full prompt sent to `agy` via stdin, including active tab context,
 /// optional screenshot path, and Rowser's browser-action protocol.
 pub fn build_prompt(
@@ -349,10 +371,20 @@ pub fn build_prompt(
     page_context_json: Option<&str>,
     screenshot_path: Option<&PathBuf>,
 ) -> String {
-    let mut out = String::with_capacity(user_prompt.len() + 2048);
+    let shot = screenshot_path.map_or(ScreenshotRef::None, |p| ScreenshotRef::File(p));
+    let mut out = system_instructions("Gemini");
+    out.push_str(&build_user_message(user_prompt, page_context_json, shot));
+    out
+}
+
+/// Rowser's assistant instructions, including the browser-action protocol.
+pub fn system_instructions(assistant_name: &str) -> String {
+    let mut out = String::with_capacity(2048);
+    out.push_str(&format!(
+        "You are {assistant_name} integrated directly into the Rowser desktop browser right-side panel.\n"
+    ));
     out.push_str(
-        "You are Gemini integrated directly into the Rowser desktop browser right-side panel.\n\
-         Answer concisely and helpfully using Markdown.\n\
+        "Answer concisely and helpfully using Markdown.\n\
          When the user asks you to interact with or control the active browser tab, emit one or more fenced blocks using the exact language tag `rowser-action` containing a single JSON object:\n\
          - Navigate: ```rowser-action\n{\"action\":\"navigate\",\"url\":\"https://...\"}\n```\n\
          - Open tab: ```rowser-action\n{\"action\":\"new_tab\",\"url\":\"https://...\"}\n```\n\
@@ -363,7 +395,16 @@ pub fn build_prompt(
          - Eval JS: ```rowser-action\n{\"action\":\"eval_js\",\"code\":\"return document.title;\"}\n```\n\
          Only emit `rowser-action` blocks when an action on the browser is actually requested or clearly needed.\n\n",
     );
+    out
+}
 
+/// Active tab context, screenshot note and the user's request.
+pub fn build_user_message(
+    user_prompt: &str,
+    page_context_json: Option<&str>,
+    screenshot: ScreenshotRef<'_>,
+) -> String {
+    let mut out = String::with_capacity(user_prompt.len() + 1024);
     if let Some(ctx) = page_context_json
         && !ctx.trim().is_empty()
     {
@@ -372,11 +413,15 @@ pub fn build_prompt(
         out.push_str("\n</active_browser_tab_context>\n\n");
     }
 
-    if let Some(path) = screenshot_path {
-        out.push_str(&format!(
+    match screenshot {
+        ScreenshotRef::File(path) => out.push_str(&format!(
             "<active_browser_tab_screenshot>\nA fresh PNG screenshot of the visible browser viewport has been saved to: {}\nInspect this file if the user asks about visuals, layout, images, charts, or anything not captured in the DOM text.\n</active_browser_tab_screenshot>\n\n",
             path.display()
-        ));
+        )),
+        ScreenshotRef::Attached => out.push_str(
+            "<active_browser_tab_screenshot>\nA fresh screenshot of the visible browser viewport is attached. Use it if the user asks about visuals, layout, images, charts, or anything not captured in the DOM text.\n</active_browser_tab_screenshot>\n\n",
+        ),
+        ScreenshotRef::None => {}
     }
 
     out.push_str("User request:\n");
@@ -539,7 +584,11 @@ pub fn format_stream_json_user_message(prompt: &str) -> String {
 
 /// Checks whether the `agy` CLI binary is available on `PATH`.
 pub fn is_agy_available() -> bool {
-    Command::new("agy")
+    let Some(agy) = super::assistant_providers::resolve_cli("agy") else {
+        return false;
+    };
+    Command::new(agy)
+        .env("PATH", super::assistant_providers::child_path_env())
         .arg("--help")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -580,8 +629,10 @@ pub fn spawn_agy_turn(
             }
         }
         let _cleanup = CleanupFile(screenshot_path);
-        let mut cmd = Command::new("agy");
-        cmd.arg("--input-format")
+        let agy = super::assistant_providers::resolve_cli("agy").unwrap_or_else(|| PathBuf::from("agy"));
+        let mut cmd = Command::new(agy);
+        cmd.env("PATH", super::assistant_providers::child_path_env())
+            .arg("--input-format")
             .arg("stream-json")
             .arg("--output-format")
             .arg("stream-json")

@@ -7,6 +7,7 @@ use super::assistant::{
     self, ActionPayload, ActiveAgyRun, AssistantEvent, MSG_ASSISTANT_EXEC_JS,
     MSG_ASSISTANT_EXTRACT_CONTEXT, ScreenshotObserver,
 };
+use super::assistant_providers::{self, ChatMessage, KeyStore, Provider};
 use super::handlers::{ChromeRole, ChromeUiClient, WebTabClient};
 use super::permissions::{MediaKinds, MediaPermissions, PermissionReply};
 use super::pip::{
@@ -73,13 +74,28 @@ struct AssistantRuntime {
     auto_act_turns: HashSet<u64>,
     screenshot_regs: HashMap<u64, Registration>,
     screenshot_dir: std::path::PathBuf,
+    /// API keys for the API-key engines (Keychain on macOS).
+    keys: KeyStore,
+    /// Conversation so far for API-key engines (CLI engines keep their own sessions).
+    history: Vec<ChatMessage>,
+    /// User message of the in-flight API turn, added to `history` when it completes.
+    history_pending_user: Option<(u64, String)>,
+    /// Running `claude auth login` / `codex login`.
+    login: Option<Arc<ActiveAgyRun>>,
 }
+
+/// API-key conversations keep at most this many messages.
+const API_HISTORY_LIMIT: usize = 24;
 
 impl Default for AssistantRuntime {
     fn default() -> Self {
         let dir = std::env::temp_dir().join("rowser-assistant");
         let _ = std::fs::create_dir_all(&dir);
         Self {
+            keys: KeyStore::new(std::env::temp_dir()),
+            history: Vec::new(),
+            history_pending_user: None,
+            login: None,
             conversation_id: None,
             next_turn_id: 1,
             next_action_id: 1,
@@ -144,7 +160,9 @@ impl BrowserController {
         store.ensure_permanent_github_tab();
         let sidebar_width = store.state.sidebar_width;
         let sidebar_collapsed = store.state.sidebar_collapsed;
+        let data_dir = persistence.data_dir().to_path_buf();
         let persist_worker = AsyncPersistenceWorker::spawn(persistence);
+        let assistant = AssistantRuntime { keys: KeyStore::new(data_dir), ..Default::default() };
 
         Arc::new(Mutex::new(Self {
             store,
@@ -169,7 +187,7 @@ impl BrowserController {
             assistant_width_shared: Arc::new(AtomicI32::new(380)),
             assistant_collapsed_shared: Arc::new(AtomicBool::new(true)),
             assistant_collapsed: true,
-            assistant: AssistantRuntime::default(),
+            assistant,
             sync_scheduled: Arc::new(AtomicBool::new(false)),
             last_synced_json: String::new(),
             is_closing: false,
@@ -420,6 +438,9 @@ impl BrowserController {
             ctrl.assistant_browser = None;
             if let Some(run) = ctrl.assistant.active_run.take() {
                 run.cancel();
+            }
+            if let Some(login) = ctrl.assistant.login.take() {
+                login.cancel();
             }
             ctrl.assistant.screenshot_regs.clear();
             let _ = std::fs::remove_dir_all(&ctrl.assistant.screenshot_dir);
@@ -1810,6 +1831,88 @@ impl BrowserController {
                 Self::sync_ui_on_ui(this, true);
             }
 
+            UiCommand::AssistantSetProvider { provider } => {
+                let Some(p) = Provider::from_id(&provider) else { return };
+                let (changed, run) = {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    let changed = ctrl.store.set_assistant_provider(p.id());
+                    if changed {
+                        ctrl.schedule_persist_locked();
+                        ctrl.assistant.conversation_id = None;
+                        ctrl.assistant.history.clear();
+                        ctrl.assistant.history_pending_user = None;
+                        ctrl.assistant.pending_turn = None;
+                        ctrl.assistant.auto_act_turns.clear();
+                    }
+                    (changed, if changed { ctrl.assistant.active_run.take() } else { None })
+                };
+                if let Some(r) = run {
+                    r.cancel();
+                }
+                if changed {
+                    Self::emit_assistant_event_on_ui(this, &AssistantEvent::Reset);
+                }
+                Self::check_assistant_auth_status_on_ui(this);
+            }
+
+            UiCommand::AssistantSetModel { provider, model } => {
+                if Provider::from_id(&provider).is_none() {
+                    return;
+                }
+                let mut ctrl = this.lock().expect("controller lock poisoned");
+                if ctrl.store.set_assistant_model(&provider, &model) {
+                    ctrl.schedule_persist_locked();
+                }
+            }
+
+            UiCommand::AssistantSaveKey { provider, key } => {
+                let Some(p) = Provider::from_id(&provider).filter(|p| p.uses_api_key()) else {
+                    return;
+                };
+                let keys = this.lock().expect("controller lock poisoned").assistant.keys.clone();
+                let this_evt = this.clone();
+                std::thread::spawn(move || {
+                    let key = key.trim().to_string();
+                    let (state, message) = match keys.set(p, &key) {
+                        Ok(()) if key.is_empty() => ("key_saved", "API key removed.".to_string()),
+                        Ok(()) => ("key_saved", "API key saved in the Keychain.".to_string()),
+                        Err(e) => ("key_error", e),
+                    };
+                    let event = AssistantEvent::SignIn {
+                        provider: p.id().into(),
+                        state: state.into(),
+                        message,
+                        url: None,
+                    };
+                    let mut task = AssistantEventTask::new(this_evt, event);
+                    post_task(ThreadId::UI, Some(&mut task));
+                });
+            }
+
+            UiCommand::AssistantSignIn { provider } => {
+                let Some(p) = Provider::from_id(&provider) else { return };
+                if p == Provider::Gemini {
+                    Self::execute_command_on_ui(this, UiCommand::AssistantOpenGoogleLogin);
+                    return;
+                }
+                if !matches!(p, Provider::Claude | Provider::Codex) {
+                    return;
+                }
+                let (prev, work_dir) = {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    (ctrl.assistant.login.take(), ctrl.assistant.screenshot_dir.clone())
+                };
+                if let Some(prev) = prev {
+                    prev.cancel();
+                }
+                let this_evt = this.clone();
+                let run = assistant_providers::spawn_login(p, &work_dir, move |evt| {
+                    let mut task = AssistantEventTask::new(this_evt.clone(), evt);
+                    post_task(ThreadId::UI, Some(&mut task));
+                });
+                this.lock().expect("controller lock poisoned").assistant.login = Some(run);
+            }
+
             UiCommand::AssistantStop => {
                 let run = {
                     let mut ctrl = this.lock().expect("controller lock poisoned");
@@ -1825,6 +1928,8 @@ impl BrowserController {
                 let run = {
                     let mut ctrl = this.lock().expect("controller lock poisoned");
                     ctrl.assistant.conversation_id = None;
+                    ctrl.assistant.history.clear();
+                    ctrl.assistant.history_pending_user = None;
                     ctrl.assistant.pending_turn = None;
                     ctrl.assistant.auto_act_turns.clear();
                     ctrl.assistant.active_run.take()
@@ -2981,6 +3086,7 @@ impl BrowserController {
     }
 
     fn check_assistant_auth_status_on_ui(this: &Arc<Mutex<Self>>) {
+        Self::refresh_assistant_providers_on_ui(this);
         let agy_ready = assistant::is_agy_available();
         let found = Arc::new(AtomicBool::new(false));
         let finished = Arc::new(AtomicBool::new(false));
@@ -3015,6 +3121,27 @@ impl BrowserController {
         // Fallback emit in case the URL has zero cookies (visit() is never called).
         let mut task = AssistantAuthFallbackTask::new(this.clone(), agy_ready, found, finished);
         post_delayed_task(ThreadId::UI, Some(&mut task), 600);
+    }
+
+    /// Checks every assistant engine off the UI thread and sends the list to the panel.
+    fn refresh_assistant_providers_on_ui(this: &Arc<Mutex<Self>>) {
+        let (active, models, keys) = {
+            let ctrl = this.lock().expect("controller lock poisoned");
+            (
+                ctrl.store.state.assistant_provider.clone(),
+                ctrl.store.state.assistant_models.clone(),
+                ctrl.assistant.keys.clone(),
+            )
+        };
+        let this_evt = this.clone();
+        std::thread::spawn(move || {
+            let model_for = |p: Provider| models.get(p.id()).cloned().unwrap_or_default();
+            let providers = assistant_providers::provider_statuses(&model_for, &keys);
+            let active = Provider::from_id(&active).unwrap_or(Provider::Gemini).id().to_string();
+            let mut task =
+                AssistantEventTask::new(this_evt, AssistantEvent::Providers { active, providers });
+            post_task(ThreadId::UI, Some(&mut task));
+        });
     }
 
     fn on_assistant_context_ready_on_ui(this: &Arc<Mutex<Self>>, turn_id: u64, json: String) {
@@ -3063,10 +3190,19 @@ impl BrowserController {
             let conv_id = ctrl.assistant.conversation_id.clone();
             let action_id_start = ctrl.assistant.next_action_id;
             ctrl.assistant.next_action_id += 32;
-            (pending, conv_id, action_id_start)
+            let provider =
+                Provider::from_id(&ctrl.store.state.assistant_provider).unwrap_or(Provider::Gemini);
+            let model = ctrl
+                .store
+                .state
+                .assistant_models
+                .get(provider.id())
+                .cloned()
+                .unwrap_or_else(|| provider.default_model().to_string());
+            (pending, conv_id, action_id_start, provider, model)
         };
 
-        let (pending, conv_id, action_id_start) = ready;
+        let (pending, conv_id, action_id_start, provider, model) = ready;
         let has_shot = pending.screenshot_path.is_some();
         let _ = pending.auto_act;
         let _ = pending.include_dom;
@@ -3082,23 +3218,86 @@ impl BrowserController {
             },
         );
 
-        let full_prompt = assistant::build_prompt(
-            &pending.prompt,
-            pending.dom_json.as_deref(),
-            pending.screenshot_path.as_ref(),
-        );
         let this_evt = this.clone();
-        let run = assistant::spawn_agy_turn(
-            pending.turn_id,
-            full_prompt,
-            conv_id,
-            action_id_start,
-            pending.screenshot_path,
-            move |evt| {
-                let mut task = AssistantEventTask::new(this_evt.clone(), evt);
-                post_task(ThreadId::UI, Some(&mut task));
-            },
-        );
+        let on_event = move |evt| {
+            let mut task = AssistantEventTask::new(this_evt.clone(), evt);
+            post_task(ThreadId::UI, Some(&mut task));
+        };
+        let run = match provider {
+            Provider::Gemini => {
+                let full_prompt = assistant::build_prompt(
+                    &pending.prompt,
+                    pending.dom_json.as_deref(),
+                    pending.screenshot_path.as_ref(),
+                );
+                assistant::spawn_agy_turn(
+                    pending.turn_id,
+                    full_prompt,
+                    conv_id,
+                    action_id_start,
+                    pending.screenshot_path,
+                    on_event,
+                )
+            }
+            Provider::Claude | Provider::Codex => {
+                let shot = match (&pending.screenshot_path, provider) {
+                    (None, _) => assistant::ScreenshotRef::None,
+                    (Some(p), Provider::Claude) => assistant::ScreenshotRef::File(p),
+                    (Some(_), _) => assistant::ScreenshotRef::Attached,
+                };
+                let mut prompt = assistant::system_instructions(provider.assistant_name());
+                prompt.push_str(&assistant::build_user_message(
+                    &pending.prompt,
+                    pending.dom_json.as_deref(),
+                    shot,
+                ));
+                let work_dir = {
+                    let ctrl = this.lock().expect("controller lock poisoned");
+                    ctrl.assistant.screenshot_dir.clone()
+                };
+                assistant_providers::spawn_cli_turn(
+                    assistant_providers::CliTurn {
+                        provider,
+                        turn_id: pending.turn_id,
+                        prompt,
+                        conversation_id: conv_id,
+                        model,
+                        work_dir,
+                        screenshot_path: pending.screenshot_path,
+                        action_id_start,
+                    },
+                    on_event,
+                )
+            }
+            Provider::Anthropic | Provider::OpenAi | Provider::OpenRouter => {
+                let shot = if pending.screenshot_path.is_some() {
+                    assistant::ScreenshotRef::Attached
+                } else {
+                    assistant::ScreenshotRef::None
+                };
+                let user_text =
+                    assistant::build_user_message(&pending.prompt, pending.dom_json.as_deref(), shot);
+                let (keys, history) = {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    ctrl.assistant.history_pending_user = Some((pending.turn_id, user_text.clone()));
+                    (ctrl.assistant.keys.clone(), ctrl.assistant.history.clone())
+                };
+                assistant_providers::spawn_api_turn(
+                    assistant_providers::ApiTurn {
+                        provider,
+                        turn_id: pending.turn_id,
+                        keys,
+                        model,
+                        system: assistant::system_instructions(provider.assistant_name()),
+                        history,
+                        user_text,
+                        screenshot_path: pending.screenshot_path,
+                        action_id_start,
+                    },
+                    on_event,
+                )
+            }
+        };
         let mut ctrl = this.lock().expect("controller lock poisoned");
         ctrl.assistant.active_run = Some(run);
     }
@@ -3112,17 +3311,56 @@ impl BrowserController {
                 return;
             }
             AssistantEvent::TurnDone {
-                turn_id, actions, ..
+                turn_id,
+                actions,
+                status,
+                full_text,
             } => {
                 let mut ctrl = this.lock().expect("controller lock poisoned");
                 ctrl.assistant.active_run = None;
                 if ctrl.assistant.auto_act_turns.remove(turn_id) {
                     actions_to_auto_run = actions.clone();
                 }
+                // API-key engines: remember the exchange for the next turn.
+                if let Some((pending_turn, user_text)) = ctrl.assistant.history_pending_user.take()
+                    && pending_turn == *turn_id
+                    && status != "CANCELLED"
+                    && !full_text.is_empty()
+                {
+                    let history = &mut ctrl.assistant.history;
+                    history.push(ChatMessage { role: "user", text: user_text });
+                    history.push(ChatMessage { role: "assistant", text: full_text.clone() });
+                    let excess = history.len().saturating_sub(API_HISTORY_LIMIT);
+                    history.drain(..excess);
+                }
+            }
+            AssistantEvent::SignIn { state, url, .. } => {
+                match state.as_str() {
+                    // The CLI asked to open its sign-in page: show it in a Rowser tab.
+                    "open_url" => {
+                        if let Some(url) = url.as_ref().filter(|u| u.starts_with("https://")) {
+                            Self::execute_command_on_ui(
+                                this,
+                                UiCommand::CreateTab {
+                                    url: Some(url.clone()),
+                                    folder_id: None,
+                                    activate: Some(true),
+                                },
+                            );
+                        }
+                    }
+                    "done" | "failed" => {
+                        this.lock().expect("controller lock poisoned").assistant.login = None;
+                        Self::refresh_assistant_providers_on_ui(this);
+                    }
+                    "key_saved" => Self::refresh_assistant_providers_on_ui(this),
+                    _ => {}
+                }
             }
             AssistantEvent::Error { .. } => {
                 let mut ctrl = this.lock().expect("controller lock poisoned");
                 ctrl.assistant.active_run = None;
+                ctrl.assistant.history_pending_user = None;
             }
             _ => {}
         }
