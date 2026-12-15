@@ -198,6 +198,7 @@ enum ShortcutAction {
     Command(UiCommand),
     NewTab,
     CloseActiveTab,
+    PreviousTab,
     FocusNewFolder,
     TogglePip,
     CycleTab { forward: bool },
@@ -257,6 +258,11 @@ fn match_global_shortcut(ev: &KeyEvent, terminal_limited: bool) -> Option<Shortc
         return Some(ShortcutAction::Command(UiCommand::ZoomReset));
     }
 
+    // Reserve the tab switcher even when the PTY has focus (overrides shell Ctrl+B).
+    if ctrl && !alt && !shift && key == VK_B {
+        return Some(ShortcutAction::PreviousTab);
+    }
+
     if terminal_limited {
         return None;
     }
@@ -276,7 +282,7 @@ fn match_global_shortcut(ev: &KeyEvent, terminal_limited: bool) -> Option<Shortc
     if ctrl && !alt && !shift && key == VK_L {
         return Some(ShortcutAction::Command(UiCommand::FocusOmnibox));
     }
-    if ctrl && !alt && !shift && key == VK_B {
+    if ctrl && !alt && shift && key == VK_B {
         return Some(ShortcutAction::Command(UiCommand::ToggleSidebar));
     }
     if ctrl && !alt && shift && key == VK_F {
@@ -319,6 +325,7 @@ fn handle_global_shortcut(
         ShortcutAction::Command(cmd) => BrowserController::post_command(controller, cmd),
         ShortcutAction::NewTab => BrowserController::post_shortcut_new_tab(controller),
         ShortcutAction::CloseActiveTab => BrowserController::post_shortcut_close_active_tab(controller),
+        ShortcutAction::PreviousTab => BrowserController::post_previous_tab(controller),
         ShortcutAction::FocusNewFolder => BrowserController::post_focus_new_folder(controller),
         ShortcutAction::TogglePip => BrowserController::post_shortcut_toggle_pip(controller),
         ShortcutAction::CycleTab { forward } => BrowserController::post_cycle_tab(controller, forward),
@@ -1236,6 +1243,17 @@ mod shortcut_tests {
             windows_key_code,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn previous_tab_shortcut_works_even_with_terminal_focus() {
+        let p = primary_mod();
+        let shift = sys::cef_event_flags_t::EVENTFLAG_SHIFT_DOWN.0;
+        for limited in [false, true] {
+            assert_eq!(match_global_shortcut(&key_event(0x42, p), limited), Some(ShortcutAction::PreviousTab));
+            assert_eq!(match_global_shortcut(&key_event(0x42, 0), limited), None);
+        }
+        assert_eq!(match_global_shortcut(&key_event(0x42, p | shift), false), Some(ShortcutAction::Command(UiCommand::ToggleSidebar)));
     }
 
     #[test]

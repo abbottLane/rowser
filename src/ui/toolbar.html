@@ -483,7 +483,7 @@
   <div class="toolbar cyber-chassis" id="toolbar">
     <div class="transport-bay">
       <div class="bay-rack">
-        <button class="nav-btn cyber-btn" id="btn-sidebar" title="Toggle Sidebar Deck (Ctrl+B)" aria-label="Toggle Sidebar">
+        <button class="nav-btn cyber-btn" id="btn-sidebar" title="Toggle Sidebar Deck (Ctrl+Shift+B)" aria-label="Toggle Sidebar">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
             <rect x="2" y="2.5" width="12" height="11" rx="1.5"/>
             <line x1="6" y1="2.5" x2="6" y2="13.5"/>
@@ -796,8 +796,8 @@
 
         elBtnSidebar.classList.toggle("highlighted", Boolean(state.sidebar_collapsed));
         elBtnSidebar.title = state.sidebar_collapsed
-          ? "Expand Sidebar Deck (Ctrl+B)"
-          : "Collapse Sidebar Deck (Ctrl+B)";
+          ? "Expand Sidebar Deck (Ctrl+Shift+B)"
+          : "Collapse Sidebar Deck (Ctrl+Shift+B)";
 
         const hasPip = Boolean(state.pip && state.pip.tab_id);
         elBtnPip.classList.toggle("highlighted", hasPip);

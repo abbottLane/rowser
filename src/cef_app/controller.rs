@@ -82,6 +82,27 @@ pub(super) fn step_zoom_level(current_level: f64, delta: i32) -> f64 {
     zoom_percent_to_level(target_pct)
 }
 
+/// Foreground visits for the tab switcher, independent of the bridge's web-only history.
+#[derive(Default)]
+struct TabVisits(VecDeque<String>);
+
+impl TabVisits {
+    fn record(&mut self, id: &str) {
+        if self.0.front().is_some_and(|last| last == id) {
+            return;
+        }
+        self.0.retain(|seen| seen != id);
+        self.0.push_front(id.to_owned());
+        self.0.truncate(100);
+    }
+
+    fn previous_open(&self, store: &WorkspaceStore) -> Option<String> {
+        self.0.iter().find(|id| {
+            Some(id.as_str()) != store.state.active_tab_id.as_deref() && store.tab(id).is_some()
+        }).cloned()
+    }
+}
+
 struct LiveTab {
     browser_view: BrowserView,
     browser: Option<Browser>,
@@ -148,6 +169,7 @@ pub struct BrowserController {
     closing_views: HashMap<i32, BrowserView>,
     closing_overlays: HashMap<i32, OverlayController>,
     visible_tab_id: Option<String>,
+    tab_visits: TabVisits,
     pip: Option<PipOverlay>,
     last_custom_pip_pos: Option<Point>,
     open_browser_ids: HashSet<i32>,
@@ -201,6 +223,7 @@ impl BrowserController {
             closing_views: HashMap::new(),
             closing_overlays: HashMap::new(),
             visible_tab_id: None,
+            tab_visits: TabVisits::default(),
             pip: None,
             last_custom_pip_pos: None,
             open_browser_ids: HashSet::new(),
@@ -1034,6 +1057,16 @@ impl BrowserController {
             }
         };
         Self::post_command(this, cmd);
+    }
+
+    pub fn post_previous_tab(this: &Arc<Mutex<Self>>) {
+        let previous = {
+            let ctrl = this.lock().expect("controller lock poisoned");
+            ctrl.tab_visits.previous_open(&ctrl.store)
+        };
+        if let Some(tab_id) = previous {
+            Self::post_command(this, UiCommand::ActivateTab { tab_id });
+        }
     }
 
     pub fn post_cycle_tab(this: &Arc<Mutex<Self>>, forward: bool) {
@@ -2716,6 +2749,7 @@ impl BrowserController {
                 .get(tab_id)
                 .map(|lt| (lt.browser_view.clone(), lt.browser.clone()));
             if terminals::is_web(&tab_url) { ctrl.terminals.viewed(tab_id); }
+            ctrl.tab_visits.record(tab_id);
             ctrl.visible_tab_id = Some(tab_id.to_string());
 
             (
@@ -3331,6 +3365,35 @@ fn devtools_frontend_url_for(
     Some(format!(
         "http://127.0.0.1:{port}/devtools/inspector.html?ws=127.0.0.1:{port}/devtools/page/{id}"
     ))
+}
+
+#[cfg(test)]
+mod tab_visit_tests {
+    use super::*;
+
+    #[test]
+    fn previous_open_alternates_across_tab_kinds_and_skips_closed_tabs() {
+        let mut store = WorkspaceStore::new_default();
+        let web = store.create_tab(Some("https://example.org".into()), None, true).id;
+        let mut visits = TabVisits::default();
+        visits.record(&web);
+        assert_eq!(visits.previous_open(&store), None);
+
+        let internal = store.create_tab(None, None, true).id;
+        visits.record(&internal);
+        let shell = store.create_terminal(None, "/tmp".into());
+        visits.record(&shell);
+        visits.record(&shell); // Re-showing the same tab isn't a switch.
+        store.create_tab(None, None, false); // A background tab isn't a visit.
+        store.close_tab(&internal);
+
+        for expected in [&web, &shell, &web] {
+            let previous = visits.previous_open(&store).unwrap();
+            assert_eq!(&previous, expected);
+            assert!(store.activate_tab(&previous));
+            visits.record(&previous);
+        }
+    }
 }
 
 #[cfg(test)]
