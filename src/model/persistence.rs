@@ -1,6 +1,6 @@
 //! Atomic JSON persistence and data-directory resolution for Rowser workspaces.
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -11,7 +11,6 @@ use std::time::Duration;
 use super::{WorkspaceState, WorkspaceStore};
 
 const WORKSPACE_FILENAME: &str = "workspace.json";
-const WORKSPACE_TMP_FILENAME: &str = "workspace.json.tmp";
 const WORKSPACE_BAK_FILENAME: &str = "workspace.json.bak";
 const WORKSPACE_CORRUPT_FILENAME: &str = "workspace.json.corrupt";
 const PROFILE_DIRNAME: &str = "profile";
@@ -86,10 +85,6 @@ impl WorkspacePersistence {
         self.data_dir.join(PROFILE_DIRNAME)
     }
 
-    fn tmp_path(&self) -> PathBuf {
-        self.data_dir.join(WORKSPACE_TMP_FILENAME)
-    }
-
     fn backup_path(&self) -> PathBuf {
         self.data_dir.join(WORKSPACE_BAK_FILENAME)
     }
@@ -131,25 +126,39 @@ impl WorkspacePersistence {
     /// 3. Backs up existing `workspace.json` to `workspace.json.bak`
     /// 4. Atomically renames `workspace.json.tmp` -> `workspace.json`
     pub fn save(&self, state: &WorkspaceState) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&self.data_dir)?;
+            let _ = fs::set_permissions(&self.data_dir, fs::Permissions::from_mode(0o700));
+        }
+        #[cfg(not(unix))]
         fs::create_dir_all(&self.data_dir)?;
 
         let json_bytes = serde_json::to_vec_pretty(state)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
 
-        let tmp_path = self.tmp_path();
-        {
-            let mut tmp_file = File::create(&tmp_path)?;
-            tmp_file.write_all(&json_bytes)?;
-            tmp_file.write_all(b"\n")?;
-            tmp_file.sync_all()?;
-        }
-
         let workspace_path = self.workspace_path();
         if workspace_path.exists() {
-            fs::copy(&workspace_path, self.backup_path())?;
+            let backup_path = self.backup_path();
+            fs::copy(&workspace_path, &backup_path)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&backup_path, fs::Permissions::from_mode(0o600));
+            }
         }
 
-        fs::rename(&tmp_path, &workspace_path)?;
+        let mut tmp_file = tempfile::NamedTempFile::new_in(&self.data_dir)?;
+        tmp_file.write_all(&json_bytes)?;
+        tmp_file.write_all(b"\n")?;
+        tmp_file.as_file().sync_all()?;
+        tmp_file
+            .persist(&workspace_path)
+            .map_err(|e| e.error)?;
         Ok(())
     }
 }
@@ -411,14 +420,32 @@ mod tests {
 
         persistence.save(&store.state).unwrap();
         assert!(persistence.workspace_path().exists());
-        assert!(!persistence.tmp_path().exists());
         assert!(!persistence.backup_path().exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir_mode = fs::metadata(persistence.data_dir()).unwrap().permissions().mode() & 0o777;
+            let file_mode = fs::metadata(persistence.workspace_path()).unwrap().permissions().mode() & 0o777;
+            assert_eq!(dir_mode, 0o700);
+            assert_eq!(file_mode, 0o600);
+        }
 
-        // Second save should create workspace.json.bak.
+        // Second save should create workspace.json.bak (0o600) and leave no stray temp files.
         store.toggle_sidebar();
         persistence.save(&store.state).unwrap();
         assert!(persistence.backup_path().exists());
-        assert!(!persistence.tmp_path().exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let bak_mode = fs::metadata(persistence.backup_path()).unwrap().permissions().mode() & 0o777;
+            assert_eq!(bak_mode, 0o600);
+        }
+        let entries: Vec<_> = fs::read_dir(persistence.data_dir())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries.len(), 2);
 
         let reloaded = persistence.load();
         assert_eq!(reloaded.state, store.state);

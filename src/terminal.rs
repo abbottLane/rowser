@@ -170,7 +170,12 @@ impl Bridge {
                 let mut line = String::new();
                 if !matches!(BufReader::new((&conn).take(MAX_REQUEST)).read_line(&mut line), Ok(n) if n > 0) { continue; }
                 let Ok((provided, query)) = serde_json::from_str::<(String, Query)>(&line) else { continue };
-                let client = if provided == grant {
+                let client = if aws_lc_rs::constant_time::verify_slices_are_equal(
+                    provided.as_bytes(),
+                    grant.as_bytes(),
+                )
+                .is_ok()
+                {
                     Client::Shell
                 } else if let Some(pin) = provided.strip_prefix("pair:") && matches!(query, Query::Status) {
                     Client::Pair(pin.into(), None)

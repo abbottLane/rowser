@@ -2,6 +2,7 @@
 //! current socket locator survive a Rowser restart, never a grant or sharing scope.
 pub mod herdr;
 use super::*;
+use aws_lc_rs::constant_time::verify_slices_are_equal;
 use aws_lc_rs::digest::{SHA256, digest};
 use std::fs;
 use std::os::unix::fs::DirBuilderExt;
@@ -48,10 +49,13 @@ fn valid_workspace(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
+const MAX_REDEEM_ATTEMPTS: u8 = 5;
+
 struct Invitation {
     pin: String,
     deadline: Instant,
     herdr: bool,
+    failed_attempts: u8,
 }
 
 pub struct Pairing {
@@ -104,6 +108,7 @@ impl Pairing {
                 pin: Uuid::new_v4().simple().to_string()[..12].to_owned(),
                 deadline: Instant::now() + Duration::from_secs(120),
                 herdr,
+                failed_attempts: 0,
             });
         }
     }
@@ -137,21 +142,29 @@ impl Pairing {
     }
 
     pub fn authorize(&self, token: &str) -> bool {
-        self.record
-            .as_ref()
-            .is_some_and(|r| r.active() && r.verifier == verifier(token))
+        let computed = verifier(token);
+        self.record.as_ref().is_some_and(|r| {
+            r.active()
+                && verify_slices_are_equal(r.verifier.as_bytes(), computed.as_bytes()).is_ok()
+        })
     }
 
     // Sent exclusively to the connecting client, never to the terminal renderer.
     pub fn redeem(&mut self, pin: &str, herdr: Option<&str>) -> Value {
         // A single-process code must never be upgraded into a durable link.
-        if herdr.is_some_and(|id| !valid_workspace(id))
-            || !self.invitation.as_ref().is_some_and(|invite| {
-                invite.pin == pin
+        let valid = !herdr.is_some_and(|id| !valid_workspace(id))
+            && self.invitation.as_ref().is_some_and(|invite| {
+                verify_slices_are_equal(invite.pin.as_bytes(), pin.as_bytes()).is_ok()
                     && invite.herdr == herdr.is_some()
                     && Instant::now() < invite.deadline
-            })
-        {
+            });
+        if !valid {
+            if let Some(invite) = self.invitation.as_mut() {
+                invite.failed_attempts = invite.failed_attempts.saturating_add(1);
+                if invite.failed_attempts >= MAX_REDEEM_ATTEMPTS {
+                    self.invitation = None;
+                }
+            }
             return json!({"error":"Invalid or expired pairing code"});
         }
         self.cancel();
@@ -371,6 +384,14 @@ mod tests {
         link.invite(false);
         let pin = link.invitation.as_ref().unwrap().pin.clone();
         link.cancel();
+        assert!(link.redeem(&pin, None)["error"].is_string());
+
+        // Repeated wrong PIN guesses invalidate the active invitation.
+        link.invite(false);
+        let pin = link.invitation.as_ref().unwrap().pin.clone();
+        for _ in 0..MAX_REDEEM_ATTEMPTS {
+            assert!(link.redeem("wrong-pin-00", None)["error"].is_string());
+        }
         assert!(link.redeem(&pin, None)["error"].is_string());
     }
 }

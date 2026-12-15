@@ -193,6 +193,15 @@ impl MediaPermissions {
         request_id: i32,
         sources: Vec<DisplaySource>,
     ) {
+        // Prevent a page from flooding pending display-pick prompts: allow at most 1 per browser.
+        if self
+            .pending
+            .iter()
+            .any(|p| p.browser_id == browser_id && p.kinds.screen)
+        {
+            display_share::reply_to_page(&frame, request_id, "");
+            return;
+        }
         let kinds = MediaKinds { camera: false, microphone: false, screen: true };
         let reply = PermissionReply::DisplayPick { frame, request_id, chosen: None };
         self.push(tab_id, browser_id, origin_key(origin), kinds, reply, sources);
