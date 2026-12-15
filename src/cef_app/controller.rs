@@ -1,15 +1,11 @@
 mod terminals;
 
 use cef::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use super::assistant::{
-    self, ActionPayload, ActiveAgyRun, AssistantEvent, MSG_ASSISTANT_EXEC_JS,
-    MSG_ASSISTANT_EXTRACT_CONTEXT,
-};
-use super::assistant_providers::{self, ChatMessage, KeyStore, Provider};
+use super::bridge::{self, MSG_PAGE_EXTRACT_CONTEXT};
 use super::handlers::{ChromeRole, ChromeUiClient, WebTabClient};
 use super::permissions::{MediaKinds, MediaPermissions, PermissionReply};
 use super::pip::{
@@ -105,83 +101,7 @@ struct PipOverlay {
     drag_origin: Option<Point>,
 }
 
-struct PendingAssistantTurn {
-    turn_id: u64,
-    prompt: String,
-    include_dom: bool,
-    include_screenshot: bool,
-    auto_act: bool,
-    dom_json: Option<String>,
-    dom_done: bool,
-    screenshot_path: Option<std::path::PathBuf>,
-    screenshot_done: bool,
-    context_url: String,
-}
-
-struct AssistantRuntime {
-    conversation_id: Option<String>,
-    next_turn_id: u64,
-    next_action_id: u64,
-    pending_turn: Option<PendingAssistantTurn>,
-    active_run: Option<Arc<ActiveAgyRun>>,
-    auto_act_turns: HashSet<u64>,
-    screenshot_regs: HashMap<u64, Registration>,
-    /// Private 0o700 per-run directory for temporary screenshots (cleaned up on drop).
-    _screenshot_tempdir: Option<tempfile::TempDir>,
-    screenshot_dir: std::path::PathBuf,
-    /// API keys for the API-key engines (Keychain on macOS).
-    keys: KeyStore,
-    /// Conversation so far for API-key engines (CLI engines keep their own sessions).
-    history: Vec<ChatMessage>,
-    /// User message of the in-flight API turn, added to `history` when it completes.
-    history_pending_user: Option<(u64, String)>,
-    /// Running `claude auth login` / `codex login`.
-    login: Option<Arc<ActiveAgyRun>>,
-}
-
-/// API-key conversations keep at most this many messages.
-const API_HISTORY_LIMIT: usize = 24;
-
-fn create_private_assistant_dir() -> (Option<tempfile::TempDir>, std::path::PathBuf) {
-    let mut builder = tempfile::Builder::new();
-    builder.prefix("rowser-assistant-").rand_bytes(8);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(std::fs::Permissions::from_mode(0o700));
-    }
-    match builder.tempdir() {
-        Ok(td) => {
-            let path = td.path().to_path_buf();
-            (Some(td), path)
-        }
-        Err(_) => {
-            let fallback = std::env::temp_dir().join(format!("rowser-assistant-{}", uuid::Uuid::new_v4()));
-            let _ = std::fs::create_dir_all(&fallback);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&fallback, std::fs::Permissions::from_mode(0o700));
-            }
-            (None, fallback)
-        }
-    }
-}
-
-fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut f = opts.open(path)?;
-    f.write_all(bytes)
-}
-
-fn is_safe_assistant_web_url(url: &str) -> bool {
+fn is_safe_web_url(url: &str) -> bool {
     let trimmed = url.trim();
     if trimmed.contains('\\') || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return false;
@@ -194,40 +114,23 @@ fn is_safe_assistant_web_url(url: &str) -> bool {
             .is_some_and(|authority| !authority.is_empty() && !authority.contains('@'))
 }
 
-fn is_safe_external_open_url(url: &str) -> bool {
-    if is_safe_assistant_web_url(url) {
-        return true;
+/// Safe, read-only local documents both the OS-open path and the agent protocol
+/// trust: markup, PDFs and images only. Never arbitrary files or dotfile paths
+/// (those fail the extension whitelist), so local study/reference pages can be
+/// shared without exposing the rest of the disk.
+pub(super) fn is_safe_local_document(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    if !lower.starts_with("file://") {
+        return false;
     }
-    let trimmed = url.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("file://") {
-        let path_part = lower.split(['?', '#']).next().unwrap_or(&lower);
-        return [".html", ".htm", ".xhtml", ".pdf", ".svg", ".png", ".jpg", ".jpeg", ".webp"]
-            .iter()
-            .any(|ext| path_part.ends_with(ext));
-    }
-    false
+    let path_part = lower.split(['?', '#']).next().unwrap_or(&lower);
+    [".html", ".htm", ".xhtml", ".pdf", ".svg", ".png", ".jpg", ".jpeg", ".webp"]
+        .iter()
+        .any(|ext| path_part.ends_with(ext))
 }
 
-impl Default for AssistantRuntime {
-    fn default() -> Self {
-        let (tempdir, dir) = create_private_assistant_dir();
-        Self {
-            keys: KeyStore::new(std::env::temp_dir()),
-            history: Vec::new(),
-            history_pending_user: None,
-            login: None,
-            conversation_id: None,
-            next_turn_id: 1,
-            next_action_id: 1,
-            pending_turn: None,
-            active_run: None,
-            auto_act_turns: HashSet::new(),
-            screenshot_regs: HashMap::new(),
-            _screenshot_tempdir: tempdir,
-            screenshot_dir: dir,
-        }
-    }
+fn is_safe_external_open_url(url: &str) -> bool {
+    is_safe_web_url(url) || is_safe_local_document(url)
 }
 
 pub struct BrowserController {
@@ -236,12 +139,12 @@ pub struct BrowserController {
     window: Option<Window>,
     sidebar_view: Option<BrowserView>,
     toolbar_view: Option<BrowserView>,
-    assistant_view: Option<BrowserView>,
     content_panel: Option<Panel>,
     sidebar_browser: Option<Browser>,
     toolbar_browser: Option<Browser>,
-    assistant_browser: Option<Browser>,
     live_tabs: HashMap<String, LiveTab>,
+    /// Per-tab ring buffer of recent renderer console messages for `rowser console`.
+    console_log: HashMap<String, VecDeque<serde_json::Value>>,
     closing_views: HashMap<i32, BrowserView>,
     closing_overlays: HashMap<i32, OverlayController>,
     visible_tab_id: Option<String>,
@@ -250,10 +153,6 @@ pub struct BrowserController {
     open_browser_ids: HashSet<i32>,
     sidebar_width_shared: Arc<AtomicI32>,
     sidebar_collapsed_shared: Arc<AtomicBool>,
-    assistant_width_shared: Arc<AtomicI32>,
-    assistant_collapsed_shared: Arc<AtomicBool>,
-    assistant_collapsed: bool,
-    assistant: AssistantRuntime,
     sync_scheduled: Arc<AtomicBool>,
     last_synced_json: String,
     is_closing: bool,
@@ -287,7 +186,6 @@ impl BrowserController {
         let data_dir = persistence.data_dir().to_path_buf();
         let persist_worker = AsyncPersistenceWorker::spawn(persistence);
         let terminals = terminals::Terminals::new(data_dir.join("terminal-links"));
-        let assistant = AssistantRuntime { keys: KeyStore::new(data_dir), ..Default::default() };
 
         Arc::new(Mutex::new(Self {
             store,
@@ -295,12 +193,11 @@ impl BrowserController {
             window: None,
             sidebar_view: None,
             toolbar_view: None,
-            assistant_view: None,
             content_panel: None,
             sidebar_browser: None,
             toolbar_browser: None,
-            assistant_browser: None,
             live_tabs: HashMap::new(),
+            console_log: HashMap::new(),
             closing_views: HashMap::new(),
             closing_overlays: HashMap::new(),
             visible_tab_id: None,
@@ -309,10 +206,6 @@ impl BrowserController {
             open_browser_ids: HashSet::new(),
             sidebar_width_shared: Arc::new(AtomicI32::new(sidebar_width)),
             sidebar_collapsed_shared: Arc::new(AtomicBool::new(sidebar_collapsed)),
-            assistant_width_shared: Arc::new(AtomicI32::new(380)),
-            assistant_collapsed_shared: Arc::new(AtomicBool::new(true)),
-            assistant_collapsed: true,
-            assistant,
             sync_scheduled: Arc::new(AtomicBool::new(false)),
             last_synced_json: String::new(),
             is_closing: false,
@@ -340,18 +233,6 @@ impl BrowserController {
 
     pub fn is_sidebar_collapsed(&self) -> bool {
         self.store.state.sidebar_collapsed
-    }
-
-    pub fn assistant_width_shared(&self) -> Arc<AtomicI32> {
-        self.assistant_width_shared.clone()
-    }
-
-    pub fn assistant_collapsed_shared(&self) -> Arc<AtomicBool> {
-        self.assistant_collapsed_shared.clone()
-    }
-
-    pub fn is_assistant_collapsed(&self) -> bool {
-        self.assistant_collapsed
     }
 
     fn schedule_persist_locked(&self) {
@@ -455,11 +336,6 @@ impl BrowserController {
         if let Some(b) = &self.toolbar_browser {
             targets.push(b.clone());
         }
-        if !self.assistant_collapsed
-            && let Some(b) = &self.assistant_browser
-        {
-            targets.push(b.clone());
-        }
         if let Some(pip) = &self.pip
             && let Some(b) = &pip.bar_browser
         {
@@ -485,14 +361,12 @@ impl BrowserController {
         sidebar_view: BrowserView,
         toolbar_view: BrowserView,
         content_panel: Panel,
-        assistant_view: BrowserView,
     ) {
         let active_tab_id = {
             let mut ctrl = this.lock().expect("controller lock poisoned");
             ctrl.window = Some(window);
             ctrl.sidebar_view = Some(sidebar_view);
             ctrl.toolbar_view = Some(toolbar_view);
-            ctrl.assistant_view = Some(assistant_view);
             ctrl.content_panel = Some(content_panel);
 
             if ctrl.github.is_none() {
@@ -532,9 +406,6 @@ impl BrowserController {
         }
     }
 
-    /// Opens a link handed to Rowser by another app (Rowser as the default browser) in a
-    /// new active tab. Safe from any thread; links that arrive before the window exists
-    /// are opened once it does.
     pub fn open_external_url(this: &Arc<Mutex<Self>>, url: String) {
         if !is_safe_external_open_url(&url) {
             return;
@@ -566,7 +437,6 @@ impl BrowserController {
             ctrl.window = None;
             ctrl.sidebar_view = None;
             ctrl.toolbar_view = None;
-            ctrl.assistant_view = None;
             ctrl.content_panel = None;
             ctrl.terminals.sessions.clear();
             ctrl.live_tabs.clear();
@@ -575,16 +445,6 @@ impl BrowserController {
             ctrl.visible_tab_id = None;
             ctrl.sidebar_browser = None;
             ctrl.toolbar_browser = None;
-            ctrl.assistant_browser = None;
-            if let Some(run) = ctrl.assistant.active_run.take() {
-                run.cancel();
-            }
-            if let Some(login) = ctrl.assistant.login.take() {
-                login.cancel();
-            }
-            ctrl.assistant.screenshot_regs.clear();
-            ctrl.assistant._screenshot_tempdir.take();
-            let _ = std::fs::remove_dir_all(&ctrl.assistant.screenshot_dir);
             (ctrl.audio.clone(), ctrl.github.take())
         };
         audio.stop();
@@ -646,9 +506,6 @@ impl BrowserController {
             if let Some(b) = &ctrl.toolbar_browser {
                 list.push(b.clone());
             }
-            if let Some(b) = &ctrl.assistant_browser {
-                list.push(b.clone());
-            }
             (list, overlay, popout, popout_allow_close)
         };
 
@@ -693,10 +550,6 @@ impl BrowserController {
                         pip.bar_browser = Some(browser.clone());
                     }
                     false
-                }
-                ChromeRole::Assistant => {
-                    ctrl.assistant_browser = Some(browser.clone());
-                    ctrl.assistant_collapsed
                 }
             }
         };
@@ -824,13 +677,6 @@ impl BrowserController {
                 .is_some_and(|b| b.identifier() == browser_id)
             {
                 ctrl.toolbar_browser = None;
-            }
-            if ctrl
-                .assistant_browser
-                .as_ref()
-                .is_some_and(|b| b.identifier() == browser_id)
-            {
-                ctrl.assistant_browser = None;
             }
             if let Some(pip) = &mut ctrl.pip
                 && pip
@@ -1012,6 +858,33 @@ impl BrowserController {
         };
         if changed {
             Self::post_sync_ui(this);
+        }
+    }
+
+    /// Renderer console output, newest last. Bounded per tab; `rowser console` reads it.
+    pub fn on_console_message(
+        this: &Arc<Mutex<Self>>,
+        tab_id: &str,
+        level: &str,
+        message: String,
+        source: Option<String>,
+        line: i32,
+    ) {
+        let mut ctrl = this.lock().expect("controller lock poisoned");
+        let log = ctrl.console_log.entry(tab_id.to_owned()).or_default();
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        log.push_back(serde_json::json!({
+            "time": secs,
+            "level": level,
+            "message": message.chars().take(4000).collect::<String>(),
+            "source": source,
+            "line": line,
+        }));
+        if log.len() > 200 {
+            log.pop_front();
         }
     }
 
@@ -2003,188 +1876,6 @@ impl BrowserController {
                 }
             }
 
-            UiCommand::ToggleAssistant => {
-                let (collapsed, assistant_view, assistant_browser, window) = {
-                    let mut ctrl = this.lock().expect("controller lock poisoned");
-                    ctrl.assistant_collapsed = !ctrl.assistant_collapsed;
-                    ctrl.assistant_collapsed_shared
-                        .store(ctrl.assistant_collapsed, Ordering::Relaxed);
-                    (
-                        ctrl.assistant_collapsed,
-                        ctrl.assistant_view.clone(),
-                        ctrl.assistant_browser.clone(),
-                        ctrl.window.clone(),
-                    )
-                };
-                if let Some(av) = assistant_view {
-                    av.set_visible(if collapsed { 0 } else { 1 });
-                    av.invalidate_layout();
-                }
-                if let Some(ab) = assistant_browser
-                    && let Some(host) = ab.host()
-                {
-                    host.was_hidden(if collapsed { 1 } else { 0 });
-                }
-                if let Some(win) = window {
-                    win.layout();
-                }
-                Self::sync_ui_on_ui(this, !collapsed);
-                if !collapsed {
-                    Self::check_assistant_auth_status_on_ui(this);
-                }
-            }
-
-            UiCommand::AssistantReady => {
-                Self::sync_ui_on_ui(this, true);
-                Self::check_assistant_auth_status_on_ui(this);
-            }
-
-            UiCommand::AssistantOpenGoogleLogin => {
-                let tab_id = {
-                    let mut ctrl = this.lock().expect("controller lock poisoned");
-                    let tab = ctrl.store.create_tab(
-                        Some("https://accounts.google.com/".to_string()),
-                        None,
-                        true,
-                    );
-                    ctrl.schedule_persist_locked();
-                    tab.id
-                };
-                Self::show_or_spawn_tab_on_ui(this, &tab_id, true);
-                Self::sync_ui_on_ui(this, true);
-            }
-
-            UiCommand::AssistantSetProvider { provider } => {
-                let Some(p) = Provider::from_id(&provider) else { return };
-                let (changed, run) = {
-                    let mut ctrl = this.lock().expect("controller lock poisoned");
-                    let changed = ctrl.store.set_assistant_provider(p.id());
-                    if changed {
-                        ctrl.schedule_persist_locked();
-                        ctrl.assistant.conversation_id = None;
-                        ctrl.assistant.history.clear();
-                        ctrl.assistant.history_pending_user = None;
-                        ctrl.assistant.pending_turn = None;
-                        ctrl.assistant.auto_act_turns.clear();
-                    }
-                    (changed, if changed { ctrl.assistant.active_run.take() } else { None })
-                };
-                if let Some(r) = run {
-                    r.cancel();
-                }
-                if changed {
-                    Self::emit_assistant_event_on_ui(this, &AssistantEvent::Reset);
-                }
-                Self::check_assistant_auth_status_on_ui(this);
-            }
-
-            UiCommand::AssistantSetModel { provider, model } => {
-                if Provider::from_id(&provider).is_none() {
-                    return;
-                }
-                let mut ctrl = this.lock().expect("controller lock poisoned");
-                if ctrl.store.set_assistant_model(&provider, &model) {
-                    ctrl.schedule_persist_locked();
-                }
-            }
-
-            UiCommand::AssistantSaveKey { provider, key } => {
-                let Some(p) = Provider::from_id(&provider).filter(|p| p.uses_api_key()) else {
-                    return;
-                };
-                let keys = this.lock().expect("controller lock poisoned").assistant.keys.clone();
-                let this_evt = this.clone();
-                std::thread::spawn(move || {
-                    let key = key.trim().to_string();
-                    let (state, message) = match keys.set(p, &key) {
-                        Ok(()) if key.is_empty() => ("key_saved", "API key removed.".to_string()),
-                        Ok(()) => ("key_saved", "API key saved in the Keychain.".to_string()),
-                        Err(e) => ("key_error", e),
-                    };
-                    let event = AssistantEvent::SignIn {
-                        provider: p.id().into(),
-                        state: state.into(),
-                        message,
-                        url: None,
-                    };
-                    let mut task = AssistantEventTask::new(this_evt, event);
-                    post_task(ThreadId::UI, Some(&mut task));
-                });
-            }
-
-            UiCommand::AssistantSignIn { provider } => {
-                let Some(p) = Provider::from_id(&provider) else { return };
-                if p == Provider::Gemini {
-                    Self::execute_command_on_ui(this, UiCommand::AssistantOpenGoogleLogin);
-                    return;
-                }
-                if !matches!(p, Provider::Claude | Provider::Codex) {
-                    return;
-                }
-                let (prev, work_dir) = {
-                    let mut ctrl = this.lock().expect("controller lock poisoned");
-                    (ctrl.assistant.login.take(), ctrl.assistant.screenshot_dir.clone())
-                };
-                if let Some(prev) = prev {
-                    prev.cancel();
-                }
-                let this_evt = this.clone();
-                let run = assistant_providers::spawn_login(p, &work_dir, move |evt| {
-                    let mut task = AssistantEventTask::new(this_evt.clone(), evt);
-                    post_task(ThreadId::UI, Some(&mut task));
-                });
-                this.lock().expect("controller lock poisoned").assistant.login = Some(run);
-            }
-
-            UiCommand::AssistantStop => {
-                let run = {
-                    let mut ctrl = this.lock().expect("controller lock poisoned");
-                    ctrl.assistant.pending_turn = None;
-                    ctrl.assistant.active_run.take()
-                };
-                if let Some(r) = run {
-                    r.cancel();
-                }
-            }
-
-            UiCommand::AssistantReset => {
-                let run = {
-                    let mut ctrl = this.lock().expect("controller lock poisoned");
-                    ctrl.assistant.conversation_id = None;
-                    ctrl.assistant.history.clear();
-                    ctrl.assistant.history_pending_user = None;
-                    ctrl.assistant.pending_turn = None;
-                    ctrl.assistant.auto_act_turns.clear();
-                    ctrl.assistant.active_run.take()
-                };
-                if let Some(r) = run {
-                    r.cancel();
-                }
-                Self::emit_assistant_event_on_ui(this, &AssistantEvent::Reset);
-            }
-
-            UiCommand::AssistantSend {
-                prompt,
-                include_dom,
-                include_screenshot,
-                auto_act,
-            } => {
-                Self::start_assistant_turn_on_ui(
-                    this,
-                    prompt,
-                    include_dom,
-                    include_screenshot,
-                    auto_act,
-                );
-            }
-
-            UiCommand::AssistantRunAction {
-                action_id,
-                action_json,
-            } => {
-                Self::execute_assistant_action_on_ui(this, action_id, &action_json);
-            }
-
             UiCommand::SetSearchEngine { template } => {
                 let changed = {
                     let mut ctrl = this.lock().expect("controller lock poisoned");
@@ -3164,6 +2855,7 @@ impl BrowserController {
             for id in tab_ids {
                 ctrl.terminals.sessions.remove(id);
                 ctrl.terminals.launch_pi.remove(id);
+                ctrl.console_log.remove(id);
                 if ctrl.visible_tab_id.as_deref() == Some(id.as_str()) {
                     ctrl.visible_tab_id = None;
                 }
@@ -3283,651 +2975,6 @@ impl BrowserController {
         for browser in targets {
             if let Some(frame) = browser.main_frame() {
                 frame.execute_java_script(Some(&js), Some(&src), 0);
-            }
-        }
-    }
-
-    pub fn post_assistant_context_result(
-        this: &Arc<Mutex<Self>>,
-        turn_id_str: String,
-        json: String,
-    ) {
-        let Ok(turn_id) = turn_id_str.parse::<u64>() else {
-            return;
-        };
-        let mut task = AssistantContextResultTask::new(this.clone(), turn_id, json);
-        post_task(ThreadId::UI, Some(&mut task));
-    }
-
-    pub fn post_assistant_exec_js_result(
-        this: &Arc<Mutex<Self>>,
-        action_id_str: String,
-        json: String,
-    ) {
-        let Ok(action_id) = action_id_str.parse::<u64>() else {
-            return;
-        };
-        let evt = match serde_json::from_str::<serde_json::Value>(&json) {
-            Ok(v) => {
-                let ok = v.get("ok").and_then(|b| b.as_bool()).unwrap_or(false);
-                let output = if ok {
-                    v.get("result")
-                        .map(|r| {
-                            r.as_str()
-                                .map(str::to_string)
-                                .unwrap_or_else(|| r.to_string())
-                        })
-                        .unwrap_or_else(|| "OK".to_string())
-                } else {
-                    v.get("error")
-                        .and_then(|e| e.as_str())
-                        .unwrap_or("Action failed")
-                        .to_string()
-                };
-                AssistantEvent::ActionResult {
-                    action_id,
-                    ok,
-                    output,
-                }
-            }
-            Err(_) => AssistantEvent::ActionResult {
-                action_id,
-                ok: true,
-                output: json,
-            },
-        };
-        let mut task = AssistantEventTask::new(this.clone(), evt);
-        post_task(ThreadId::UI, Some(&mut task));
-    }
-
-    fn emit_assistant_event_on_ui(this: &Arc<Mutex<Self>>, event: &AssistantEvent) {
-        let browser = {
-            let ctrl = this.lock().expect("controller lock poisoned");
-            ctrl.assistant_browser.clone()
-        };
-        let Some(browser) = browser else { return };
-        let Some(frame) = browser.main_frame() else {
-            return;
-        };
-        let Ok(json) = serde_json::to_string(event) else {
-            return;
-        };
-        let safe_json = json
-            .replace('\u{2028}', "\\u2028")
-            .replace('\u{2029}', "\\u2029");
-        let script =
-            format!("window.__rowserAssistantEvent && window.__rowserAssistantEvent({safe_json});");
-        let js = CefString::from(script.as_str());
-        let src = CefString::from("rowser://assistant");
-        frame.execute_java_script(Some(&js), Some(&src), 0);
-    }
-
-    fn start_assistant_turn_on_ui(
-        this: &Arc<Mutex<Self>>,
-        prompt: String,
-        include_dom: bool,
-        include_screenshot: bool,
-        auto_act: bool,
-    ) {
-        let (turn_id, active_browser, need_dom, need_shot, prev_run, shot_path) = {
-            let mut ctrl = this.lock().expect("controller lock poisoned");
-            let turn_id = ctrl.assistant.next_turn_id;
-            ctrl.assistant.next_turn_id += 1;
-            let active_id = ctrl.store.state.active_tab_id.clone();
-            let active_url = active_id
-                .as_deref()
-                .and_then(|id| ctrl.store.tab(id))
-                .map(|t| t.url.clone())
-                .unwrap_or_default();
-            let active_browser = active_id
-                .as_deref()
-                .and_then(|id| ctrl.live_tabs.get(id))
-                .and_then(|live| live.browser.clone());
-
-            let is_web_page =
-                active_url.starts_with("http://") || active_url.starts_with("https://");
-            let need_dom = include_dom && active_browser.is_some() && is_web_page;
-            let need_shot = include_screenshot && active_browser.is_some() && is_web_page;
-            let shot_path = ctrl
-                .assistant
-                .screenshot_dir
-                .join(format!("turn-{turn_id}-{}.png", uuid::Uuid::new_v4().simple()));
-
-            let prev = ctrl.assistant.active_run.take();
-            if auto_act {
-                ctrl.assistant.auto_act_turns.insert(turn_id);
-            }
-            ctrl.assistant.pending_turn = Some(PendingAssistantTurn {
-                turn_id,
-                prompt,
-                include_dom: need_dom,
-                include_screenshot: need_shot,
-                auto_act,
-                dom_json: None,
-                dom_done: !need_dom,
-                screenshot_path: None,
-                screenshot_done: !need_shot,
-                context_url: active_url.clone(),
-            });
-            (turn_id, active_browser, need_dom, need_shot, prev, shot_path)
-        };
-
-        if let Some(prev) = prev_run {
-            prev.cancel();
-        }
-
-        if let Some(browser) = active_browser {
-            if need_dom
-                && let Some(frame) = browser.main_frame()
-            {
-                let msg_name = CefString::from(MSG_ASSISTANT_EXTRACT_CONTEXT);
-                if let Some(mut msg) = process_message_create(Some(&msg_name)) {
-                    if let Some(args) = msg.argument_list() {
-                        let tid = CefString::from(turn_id.to_string().as_str());
-                        args.set_string(0, Some(&tid));
-                    }
-                    frame.send_process_message(ProcessId::RENDERER, Some(&mut msg));
-                }
-            }
-            if need_shot {
-                let this_cb = this.clone();
-                let cb = Box::new(move |data: Option<String>| {
-                    let path = data
-                        .and_then(|s| assistant::decode_base64(&s))
-                        .and_then(|png| write_private_file(&shot_path, &png).ok().map(|_| shot_path));
-                    let mut task = AssistantScreenshotResultTask::new(this_cb, turn_id, path);
-                    post_task(ThreadId::UI, Some(&mut task));
-                });
-                if let Some(reg) = assistant::capture_viewport(&browser, cb) {
-                    let mut ctrl = this.lock().expect("controller lock poisoned");
-                    ctrl.assistant.screenshot_regs.insert(turn_id, reg);
-                } else {
-                    Self::on_assistant_screenshot_ready_on_ui(this, turn_id, None);
-                }
-            }
-            if need_dom || need_shot {
-                // Safety timeout so a stalled renderer/DevTools call never wedges chat.
-                let mut timeout_task = AssistantCaptureTimeoutTask::new(this.clone(), turn_id);
-                post_delayed_task(ThreadId::UI, Some(&mut timeout_task), 2000);
-            }
-        }
-
-        Self::maybe_launch_pending_assistant_turn_on_ui(this, turn_id);
-    }
-
-    fn on_assistant_capture_timeout_on_ui(this: &Arc<Mutex<Self>>, turn_id: u64) {
-        let timed_out = {
-            let mut ctrl = this.lock().expect("controller lock poisoned");
-            if let Some(p) = ctrl.assistant.pending_turn.as_mut()
-                && p.turn_id == turn_id
-            {
-                let changed = !p.dom_done || !p.screenshot_done;
-                p.dom_done = true;
-                p.screenshot_done = true;
-                ctrl.assistant.screenshot_regs.remove(&turn_id);
-                changed
-            } else {
-                false
-            }
-        };
-        if timed_out {
-            Self::maybe_launch_pending_assistant_turn_on_ui(this, turn_id);
-        }
-    }
-
-    fn check_assistant_auth_status_on_ui(this: &Arc<Mutex<Self>>) {
-        Self::refresh_assistant_providers_on_ui(this);
-        let agy_ready = assistant::is_agy_available();
-        let found = Arc::new(AtomicBool::new(false));
-        let finished = Arc::new(AtomicBool::new(false));
-        let Some(mgr) = cookie_manager_get_global_manager(None) else {
-            Self::emit_assistant_event_on_ui(
-                this,
-                &AssistantEvent::AuthStatus {
-                    agy_ready,
-                    google_signed_in: false,
-                },
-            );
-            return;
-        };
-        let mut visitor = GoogleCookieVisitor::new(
-            this.clone(),
-            agy_ready,
-            found.clone(),
-            finished.clone(),
-        );
-        let url = CefString::from("https://accounts.google.com/");
-        let ok = mgr.visit_url_cookies(Some(&url), 1, Some(&mut visitor));
-        if ok == 0 {
-            Self::emit_assistant_event_on_ui(
-                this,
-                &AssistantEvent::AuthStatus {
-                    agy_ready,
-                    google_signed_in: false,
-                },
-            );
-            return;
-        }
-        // Fallback emit in case the URL has zero cookies (visit() is never called).
-        let mut task = AssistantAuthFallbackTask::new(this.clone(), agy_ready, found, finished);
-        post_delayed_task(ThreadId::UI, Some(&mut task), 600);
-    }
-
-    /// Checks every assistant engine off the UI thread and sends the list to the panel.
-    fn refresh_assistant_providers_on_ui(this: &Arc<Mutex<Self>>) {
-        let (active, models, keys) = {
-            let ctrl = this.lock().expect("controller lock poisoned");
-            (
-                ctrl.store.state.assistant_provider.clone(),
-                ctrl.store.state.assistant_models.clone(),
-                ctrl.assistant.keys.clone(),
-            )
-        };
-        let this_evt = this.clone();
-        std::thread::spawn(move || {
-            let model_for = |p: Provider| models.get(p.id()).cloned().unwrap_or_default();
-            let providers = assistant_providers::provider_statuses(&model_for, &keys);
-            let active = Provider::from_id(&active).unwrap_or(Provider::Gemini).id().to_string();
-            let mut task =
-                AssistantEventTask::new(this_evt, AssistantEvent::Providers { active, providers });
-            post_task(ThreadId::UI, Some(&mut task));
-        });
-    }
-
-    fn on_assistant_context_ready_on_ui(this: &Arc<Mutex<Self>>, turn_id: u64, json: String) {
-        {
-            let mut ctrl = this.lock().expect("controller lock poisoned");
-            if let Some(p) = ctrl.assistant.pending_turn.as_mut()
-                && p.turn_id == turn_id
-            {
-                p.dom_json = Some(json);
-                p.dom_done = true;
-            }
-        }
-        Self::maybe_launch_pending_assistant_turn_on_ui(this, turn_id);
-    }
-
-    fn on_assistant_screenshot_ready_on_ui(
-        this: &Arc<Mutex<Self>>,
-        turn_id: u64,
-        path: Option<std::path::PathBuf>,
-    ) {
-        {
-            let mut ctrl = this.lock().expect("controller lock poisoned");
-            ctrl.assistant.screenshot_regs.remove(&turn_id);
-            if let Some(p) = ctrl.assistant.pending_turn.as_mut()
-                && p.turn_id == turn_id
-            {
-                p.screenshot_path = path;
-                p.screenshot_done = true;
-            }
-        }
-        Self::maybe_launch_pending_assistant_turn_on_ui(this, turn_id);
-    }
-
-    fn maybe_launch_pending_assistant_turn_on_ui(this: &Arc<Mutex<Self>>, turn_id: u64) {
-        let ready = {
-            let mut ctrl = this.lock().expect("controller lock poisoned");
-            let is_ready = ctrl
-                .assistant
-                .pending_turn
-                .as_ref()
-                .is_some_and(|p| p.turn_id == turn_id && p.dom_done && p.screenshot_done);
-            if !is_ready {
-                return;
-            }
-            let pending = ctrl.assistant.pending_turn.take().unwrap();
-            let conv_id = ctrl.assistant.conversation_id.clone();
-            let action_id_start = ctrl.assistant.next_action_id;
-            ctrl.assistant.next_action_id += 32;
-            let provider =
-                Provider::from_id(&ctrl.store.state.assistant_provider).unwrap_or(Provider::Gemini);
-            let model = ctrl
-                .store
-                .state
-                .assistant_models
-                .get(provider.id())
-                .cloned()
-                .unwrap_or_else(|| provider.default_model().to_string());
-            (pending, conv_id, action_id_start, provider, model)
-        };
-
-        let (pending, conv_id, action_id_start, provider, model) = ready;
-        let has_shot = pending.screenshot_path.is_some();
-        let _ = pending.auto_act;
-        let _ = pending.include_dom;
-        let _ = pending.include_screenshot;
-
-        Self::emit_assistant_event_on_ui(
-            this,
-            &AssistantEvent::TurnStarted {
-                turn_id: pending.turn_id,
-                context_url: pending.context_url,
-                has_screenshot: has_shot,
-                screenshot_preview: None,
-            },
-        );
-
-        let this_evt = this.clone();
-        let on_event = move |evt| {
-            let mut task = AssistantEventTask::new(this_evt.clone(), evt);
-            post_task(ThreadId::UI, Some(&mut task));
-        };
-        let run = match provider {
-            Provider::Gemini => {
-                let full_prompt = assistant::build_prompt(
-                    &pending.prompt,
-                    pending.dom_json.as_deref(),
-                    pending.screenshot_path.as_ref(),
-                );
-                let work_dir = {
-                    let ctrl = this.lock().expect("controller lock poisoned");
-                    ctrl.assistant.screenshot_dir.clone()
-                };
-                assistant::spawn_agy_turn(
-                    pending.turn_id,
-                    full_prompt,
-                    conv_id,
-                    action_id_start,
-                    work_dir,
-                    pending.screenshot_path,
-                    on_event,
-                )
-            }
-            Provider::Claude | Provider::Codex => {
-                let shot = if pending.screenshot_path.is_some() {
-                    assistant::ScreenshotRef::Attached
-                } else {
-                    assistant::ScreenshotRef::None
-                };
-                let mut prompt = assistant::system_instructions(provider.assistant_name());
-                prompt.push_str(&assistant::build_user_message(
-                    &pending.prompt,
-                    pending.dom_json.as_deref(),
-                    shot,
-                ));
-                let work_dir = {
-                    let ctrl = this.lock().expect("controller lock poisoned");
-                    ctrl.assistant.screenshot_dir.clone()
-                };
-                assistant_providers::spawn_cli_turn(
-                    assistant_providers::CliTurn {
-                        provider,
-                        turn_id: pending.turn_id,
-                        prompt,
-                        conversation_id: conv_id,
-                        model,
-                        work_dir,
-                        screenshot_path: pending.screenshot_path,
-                        action_id_start,
-                    },
-                    on_event,
-                )
-            }
-            Provider::Anthropic | Provider::OpenAi | Provider::OpenRouter => {
-                let shot = if pending.screenshot_path.is_some() {
-                    assistant::ScreenshotRef::Attached
-                } else {
-                    assistant::ScreenshotRef::None
-                };
-                let user_text =
-                    assistant::build_user_message(&pending.prompt, pending.dom_json.as_deref(), shot);
-                let (keys, history) = {
-                    let mut ctrl = this.lock().expect("controller lock poisoned");
-                    ctrl.assistant.history_pending_user = Some((pending.turn_id, user_text.clone()));
-                    (ctrl.assistant.keys.clone(), ctrl.assistant.history.clone())
-                };
-                assistant_providers::spawn_api_turn(
-                    assistant_providers::ApiTurn {
-                        provider,
-                        turn_id: pending.turn_id,
-                        keys,
-                        model,
-                        system: assistant::system_instructions(provider.assistant_name()),
-                        history,
-                        user_text,
-                        screenshot_path: pending.screenshot_path,
-                        action_id_start,
-                    },
-                    on_event,
-                )
-            }
-        };
-        let mut ctrl = this.lock().expect("controller lock poisoned");
-        ctrl.assistant.active_run = Some(run);
-    }
-
-    fn handle_assistant_event_on_ui(this: &Arc<Mutex<Self>>, event: AssistantEvent) {
-        let mut actions_to_auto_run = Vec::new();
-        match &event {
-            AssistantEvent::ConversationId { conversation_id } => {
-                let mut ctrl = this.lock().expect("controller lock poisoned");
-                ctrl.assistant.conversation_id = Some(conversation_id.clone());
-                return;
-            }
-            AssistantEvent::TurnDone {
-                turn_id,
-                actions,
-                status,
-                full_text,
-            } => {
-                let mut ctrl = this.lock().expect("controller lock poisoned");
-                ctrl.assistant.active_run = None;
-                if ctrl.assistant.auto_act_turns.remove(turn_id) {
-                    // Never auto-execute arbitrary eval_js; keep it explicit click-to-run.
-                    actions_to_auto_run = actions
-                        .iter()
-                        .filter(|a| a.kind != "eval_js")
-                        .cloned()
-                        .collect();
-                }
-                // API-key engines: remember the exchange for the next turn.
-                if let Some((pending_turn, user_text)) = ctrl.assistant.history_pending_user.take()
-                    && pending_turn == *turn_id
-                    && status != "CANCELLED"
-                    && !full_text.is_empty()
-                {
-                    let history = &mut ctrl.assistant.history;
-                    history.push(ChatMessage { role: "user", text: user_text });
-                    history.push(ChatMessage { role: "assistant", text: full_text.clone() });
-                    let excess = history.len().saturating_sub(API_HISTORY_LIMIT);
-                    history.drain(..excess);
-                }
-            }
-            AssistantEvent::SignIn { state, url, .. } => {
-                match state.as_str() {
-                    // The CLI asked to open its sign-in page: show it in a Rowser tab.
-                    "open_url" => {
-                        if let Some(url) = url.as_ref().filter(|u| u.starts_with("https://")) {
-                            Self::execute_command_on_ui(
-                                this,
-                                UiCommand::CreateTab {
-                                    url: Some(url.clone()),
-                                    folder_id: None,
-                                    activate: Some(true),
-                                },
-                            );
-                        }
-                    }
-                    "done" | "failed" => {
-                        this.lock().expect("controller lock poisoned").assistant.login = None;
-                        Self::refresh_assistant_providers_on_ui(this);
-                    }
-                    "key_saved" => Self::refresh_assistant_providers_on_ui(this),
-                    _ => {}
-                }
-            }
-            AssistantEvent::Error { .. } => {
-                let mut ctrl = this.lock().expect("controller lock poisoned");
-                ctrl.assistant.active_run = None;
-                ctrl.assistant.history_pending_user = None;
-            }
-            _ => {}
-        }
-
-        Self::emit_assistant_event_on_ui(this, &event);
-        for act in actions_to_auto_run {
-            Self::execute_assistant_action_on_ui(this, act.action_id, &act.raw_json);
-        }
-    }
-
-    fn execute_assistant_action_on_ui(
-        this: &Arc<Mutex<Self>>,
-        action_id: u64,
-        action_json: &str,
-    ) {
-        let payload: ActionPayload = match serde_json::from_str(action_json) {
-            Ok(p) => p,
-            Err(err) => {
-                Self::emit_assistant_event_on_ui(
-                    this,
-                    &AssistantEvent::ActionResult {
-                        action_id,
-                        ok: false,
-                        output: format!("Invalid action JSON: {err}"),
-                    },
-                );
-                return;
-            }
-        };
-
-        match payload.action.as_str() {
-            "navigate" => {
-                let url = payload.url.unwrap_or_default();
-                if !is_safe_assistant_web_url(&url) {
-                    Self::emit_assistant_event_on_ui(
-                        this,
-                        &AssistantEvent::ActionResult {
-                            action_id,
-                            ok: false,
-                            output: "Blocked: assistant navigation only allows http(s) URLs".to_string(),
-                        },
-                    );
-                    return;
-                }
-                Self::execute_command_on_ui(
-                    this,
-                    UiCommand::Navigate {
-                        tab_id: None,
-                        input: url.clone(),
-                    },
-                );
-                Self::emit_assistant_event_on_ui(
-                    this,
-                    &AssistantEvent::ActionResult {
-                        action_id,
-                        ok: true,
-                        output: format!("Navigated to {url}"),
-                    },
-                );
-            }
-            "new_tab" => {
-                let url = payload.url.unwrap_or_default();
-                if !is_safe_assistant_web_url(&url) {
-                    Self::emit_assistant_event_on_ui(
-                        this,
-                        &AssistantEvent::ActionResult {
-                            action_id,
-                            ok: false,
-                            output: "Blocked: assistant new_tab only allows http(s) URLs".to_string(),
-                        },
-                    );
-                    return;
-                }
-                Self::execute_command_on_ui(
-                    this,
-                    UiCommand::CreateTab {
-                        url: Some(url.clone()),
-                        folder_id: None,
-                        activate: Some(true),
-                    },
-                );
-                Self::emit_assistant_event_on_ui(
-                    this,
-                    &AssistantEvent::ActionResult {
-                        action_id,
-                        ok: true,
-                        output: format!("Opened {url}"),
-                    },
-                );
-            }
-            "back" => {
-                Self::execute_command_on_ui(this, UiCommand::GoBack);
-                Self::emit_assistant_event_on_ui(
-                    this,
-                    &AssistantEvent::ActionResult {
-                        action_id,
-                        ok: true,
-                        output: "Went back".to_string(),
-                    },
-                );
-            }
-            "forward" => {
-                Self::execute_command_on_ui(this, UiCommand::GoForward);
-                Self::emit_assistant_event_on_ui(
-                    this,
-                    &AssistantEvent::ActionResult {
-                        action_id,
-                        ok: true,
-                        output: "Went forward".to_string(),
-                    },
-                );
-            }
-            "reload" => {
-                Self::execute_command_on_ui(this, UiCommand::Reload);
-                Self::emit_assistant_event_on_ui(
-                    this,
-                    &AssistantEvent::ActionResult {
-                        action_id,
-                        ok: true,
-                        output: "Reloaded".to_string(),
-                    },
-                );
-            }
-            _ => {
-                let Some(js_code) = assistant::build_action_js(&payload) else {
-                    Self::emit_assistant_event_on_ui(
-                        this,
-                        &AssistantEvent::ActionResult {
-                            action_id,
-                            ok: false,
-                            output: format!("Unsupported action: {}", payload.action),
-                        },
-                    );
-                    return;
-                };
-                let active_browser = {
-                    let ctrl = this.lock().expect("controller lock poisoned");
-                    ctrl.store
-                        .active_tab()
-                        .filter(|t| {
-                            t.terminal_cwd.is_none()
-                                && (t.url.starts_with("http://") || t.url.starts_with("https://"))
-                        })
-                        .and_then(|t| ctrl.live_tabs.get(&t.id))
-                        .and_then(|live| live.browser.clone())
-                };
-                let Some(frame) = active_browser.and_then(|b| b.main_frame()) else {
-                    Self::emit_assistant_event_on_ui(
-                        this,
-                        &AssistantEvent::ActionResult {
-                            action_id,
-                            ok: false,
-                            output: "Blocked: DOM/JS actions only run on http(s) web tabs".to_string(),
-                        },
-                    );
-                    return;
-                };
-                let msg_name = CefString::from(MSG_ASSISTANT_EXEC_JS);
-                if let Some(mut msg) = process_message_create(Some(&msg_name)) {
-                    if let Some(args) = msg.argument_list() {
-                        let aid = CefString::from(action_id.to_string().as_str());
-                        let code = CefString::from(js_code.as_str());
-                        args.set_string(0, Some(&aid));
-                        args.set_string(1, Some(&code));
-                    }
-                    frame.send_process_message(ProcessId::RENDERER, Some(&mut msg));
-                }
             }
         }
     }
@@ -4191,131 +3238,6 @@ wrap_task! {
 }
 
 wrap_task! {
-    struct AssistantContextResultTask {
-        controller: Arc<Mutex<BrowserController>>,
-        turn_id: u64,
-        json: String,
-    }
-
-    impl Task {
-        fn execute(&self) {
-            BrowserController::on_assistant_context_ready_on_ui(
-                &self.controller,
-                self.turn_id,
-                self.json.clone(),
-            );
-        }
-    }
-}
-
-wrap_task! {
-    struct AssistantScreenshotResultTask {
-        controller: Arc<Mutex<BrowserController>>,
-        turn_id: u64,
-        path: Option<std::path::PathBuf>,
-    }
-
-    impl Task {
-        fn execute(&self) {
-            BrowserController::on_assistant_screenshot_ready_on_ui(
-                &self.controller,
-                self.turn_id,
-                self.path.clone(),
-            );
-        }
-    }
-}
-
-wrap_task! {
-    struct AssistantEventTask {
-        controller: Arc<Mutex<BrowserController>>,
-        event: AssistantEvent,
-    }
-
-    impl Task {
-        fn execute(&self) {
-            BrowserController::handle_assistant_event_on_ui(&self.controller, self.event.clone());
-        }
-    }
-}
-
-wrap_task! {
-    struct AssistantCaptureTimeoutTask {
-        controller: Arc<Mutex<BrowserController>>,
-        turn_id: u64,
-    }
-
-    impl Task {
-        fn execute(&self) {
-            BrowserController::on_assistant_capture_timeout_on_ui(&self.controller, self.turn_id);
-        }
-    }
-}
-
-wrap_task! {
-    struct AssistantAuthFallbackTask {
-        controller: Arc<Mutex<BrowserController>>,
-        agy_ready: bool,
-        found: Arc<AtomicBool>,
-        finished: Arc<AtomicBool>,
-    }
-
-    impl Task {
-        fn execute(&self) {
-            if !self.finished.swap(true, Ordering::Relaxed) {
-                BrowserController::emit_assistant_event_on_ui(
-                    &self.controller,
-                    &AssistantEvent::AuthStatus {
-                        agy_ready: self.agy_ready,
-                        google_signed_in: self.found.load(Ordering::Relaxed),
-                    },
-                );
-            }
-        }
-    }
-}
-
-wrap_cookie_visitor! {
-    struct GoogleCookieVisitor {
-        controller: Arc<Mutex<BrowserController>>,
-        agy_ready: bool,
-        found: Arc<AtomicBool>,
-        finished: Arc<AtomicBool>,
-    }
-
-    impl CookieVisitor {
-        fn visit(
-            &self,
-            cookie: Option<&Cookie>,
-            count: ::std::os::raw::c_int,
-            total: ::std::os::raw::c_int,
-            _delete_cookie: Option<&mut ::std::os::raw::c_int>,
-        ) -> ::std::os::raw::c_int {
-            if let Some(c) = cookie {
-                let name = c.name.to_string();
-                if matches!(
-                    name.as_str(),
-                    "SID" | "SAPISID" | "__Secure-1PSID" | "__Secure-3PSID" | "LSID"
-                ) {
-                    self.found.store(true, Ordering::Relaxed);
-                }
-            }
-            if count + 1 >= total && !self.finished.swap(true, Ordering::Relaxed) {
-                let mut task = AssistantEventTask::new(
-                    self.controller.clone(),
-                    AssistantEvent::AuthStatus {
-                        agy_ready: self.agy_ready,
-                        google_signed_in: self.found.load(Ordering::Relaxed),
-                    },
-                );
-                post_task(ThreadId::UI, Some(&mut task));
-            }
-            1
-        }
-    }
-}
-
-wrap_task! {
     struct OpenPopupUrlTask {
         url: String,
         title: String,
@@ -4483,18 +3405,18 @@ mod zoom_tests {
     }
 
     #[test]
-    fn assistant_and_external_url_guards_block_internal_and_unsafe_schemes() {
-        use super::{is_safe_assistant_web_url, is_safe_external_open_url};
+    fn url_guards_block_internal_and_unsafe_schemes() {
+        use super::{is_safe_web_url, is_safe_external_open_url};
 
-        assert!(is_safe_assistant_web_url("https://example.com/path"));
-        assert!(is_safe_assistant_web_url("http://localhost:8080/"));
-        assert!(!is_safe_assistant_web_url("rowser://settings"));
-        assert!(!is_safe_assistant_web_url("rowser://github"));
-        assert!(!is_safe_assistant_web_url("file:///etc/passwd"));
-        assert!(!is_safe_assistant_web_url("chrome://settings"));
-        assert!(!is_safe_assistant_web_url("javascript:alert(1)"));
-        assert!(!is_safe_assistant_web_url("data:text/html,hi"));
-        assert!(!is_safe_assistant_web_url("https://user@evil.example/"));
+        assert!(is_safe_web_url("https://example.com/path"));
+        assert!(is_safe_web_url("http://localhost:8080/"));
+        assert!(!is_safe_web_url("rowser://settings"));
+        assert!(!is_safe_web_url("rowser://github"));
+        assert!(!is_safe_web_url("file:///etc/passwd"));
+        assert!(!is_safe_web_url("chrome://settings"));
+        assert!(!is_safe_web_url("javascript:alert(1)"));
+        assert!(!is_safe_web_url("data:text/html,hi"));
+        assert!(!is_safe_web_url("https://user@evil.example/"));
 
         assert!(is_safe_external_open_url("https://example.com"));
         assert!(is_safe_external_open_url("file:///Users/alice/report.html"));

@@ -3,7 +3,8 @@ mod input;
 use super::*;
 use crate::model::{TERMINAL_URL, Tab};
 use crate::terminal::{
-    Action, Client as BridgeClient, HerdrTarget, Pairing, Query, Request, Shell, appearance,
+    Action, Client as BridgeClient, HerdrTarget, Pairing, Query, Request, Shell, WaitSpec,
+    appearance,
 };
 use base64::prelude::*;
 use serde::Deserialize;
@@ -90,6 +91,43 @@ impl Terminals {
     }
 }
 
+fn unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Human-readable summary of what a wait was waiting for, for timeout errors.
+fn wait_desc(spec: &WaitSpec) -> String {
+    let mut parts = Vec::new();
+    if spec.load {
+        parts.push("page load".into());
+    }
+    if let Some(pat) = &spec.url_changed {
+        parts.push(if pat.is_empty() {
+            "a URL change".into()
+        } else {
+            format!("a URL change matching {pat:?}")
+        });
+    }
+    if let Some(t) = &spec.text {
+        parts.push(format!("text {t:?}"));
+    }
+    if let Some(s) = &spec.selector {
+        parts.push(format!("a visible element matching {s:?}"));
+    }
+    parts.join(" and ")
+}
+
+fn wait_timeout(spec: &WaitSpec) -> String {
+    format!(
+        "Timed out after {}s waiting for {}.",
+        (spec.timeout_ms / 1000).max(1),
+        wait_desc(spec)
+    )
+}
+
 fn folder_path(store: &WorkspaceStore, folder_id: &str) -> String {
     let mut parts = Vec::new();
     let mut cur = Some(folder_id);
@@ -171,8 +209,49 @@ impl Access {
             Query::Screenshot(_) if !self.screenshots => {
                 Err("Enable screenshots in Browser access and choose a scope")
             }
-            Query::Act(..) if !self.control => {
+            Query::Act(..) | Query::Annotate(..) if !self.control => {
                 Err("Enable control in Browser access and choose a scope")
+            }
+            Query::Annotate(_, Some(text))
+                if text.is_empty() || text.chars().count() > 4000 || text.contains('\0') =>
+            {
+                Err("Expected 1–4000 characters of annotation text")
+            }
+            Query::SaveLayout(_) | Query::RestoreLayout(_) | Query::DeleteLayout(_)
+                if !self.control =>
+            {
+                Err("Enable control in Browser access and choose a scope")
+            }
+            Query::SaveLayout(name) | Query::RestoreLayout(name) | Query::DeleteLayout(name)
+                if name.trim().is_empty() || name.chars().count() > 80 || name.contains('\0') =>
+            {
+                Err("Expected a layout name of 1–80 characters")
+            }
+            Query::Wait(_, spec)
+                if !spec.load
+                    && spec.url_changed.is_none()
+                    && spec.text.is_none()
+                    && spec.selector.is_none() =>
+            {
+                Err("Wait needs --load, --url-changed, --text or --selector")
+            }
+            Query::Wait(_, spec)
+                if spec.timeout_ms == 0
+                    || spec.timeout_ms > 120_000
+                    || spec.text
+                        .as_ref()
+                        .is_some_and(|t| t.is_empty() || t.chars().count() > 512)
+                    || spec.selector
+                        .as_ref()
+                        .is_some_and(|s| s.is_empty() || s.chars().count() > 512)
+                    || spec.url_changed.as_ref().is_some_and(|p| p.chars().count() > 512) =>
+            {
+                Err("Expected a timeout of 1–120 seconds and conditions of at most 512 characters")
+            }
+            Query::Extract(_, selector)
+                if selector.is_empty() || selector.chars().count() > 512 =>
+            {
+                Err("Expected a CSS selector of 1–512 characters")
             }
             Query::Act(_, Action::Insert { text, .. })
                 if text.is_empty() || text.chars().count() > 16000 || text.contains('\0') =>
@@ -201,7 +280,7 @@ impl Access {
             Query::Act(_, Action::Navigate { url } | Action::NewTab { url, .. })
                 if !valid_destination(url) =>
             {
-                Err("Expected an HTTP(S) URL")
+                Err("Expected an HTTP(S) or local document URL")
             }
             _ => Ok(()),
         }
@@ -218,14 +297,21 @@ enum Scope {
 }
 
 pub(super) fn is_web(url: &str) -> bool {
-    url.starts_with("https://") || url.starts_with("http://")
+    // Web pages plus opt-in local documents: the same safe markup/PDF/image
+    // whitelist the OS-open path trusts, so agents can read local study files
+    // without exposing arbitrary paths on disk.
+    url.starts_with("https://") || url.starts_with("http://") || super::is_safe_local_document(url)
 }
 
 fn valid_destination(url: &str) -> bool {
-    if !is_web(url)
-        || url.contains('\\')
-        || url.chars().any(|c| c.is_control() || c.is_whitespace())
-    {
+    if url.contains('\\') || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    if url.starts_with("file://") {
+        // Opt-in local documents: safe read-only markup/PDF/image types only.
+        return super::is_safe_local_document(url);
+    }
+    if !url.starts_with("https://") && !url.starts_with("http://") {
         return false;
     }
     let authority = url
@@ -320,6 +406,8 @@ enum Stage {
     Ready,
     Loading,
     Renderer,
+    /// `Query::Wait` with text/selector conditions: next renderer probe time.
+    Waiting { check_due: Instant },
     NativeInput(i32),
     ScreenshotStarting,
     Screenshot {
@@ -336,6 +424,10 @@ enum Dispatch {
     CloseTab(String, Pending),
     ActivateTab(String, Pending),
     CreateFolder(String, Option<String>, Pending),
+    Annotate(String, Option<String>, Pending),
+    SaveLayout(String, Pending),
+    RestoreLayout(String, Pending),
+    DeleteLayout(String, Pending),
     Wake(String),
     Input(Browser, Pending),
     Renderer(Browser, String, String, Option<String>),
@@ -356,6 +448,8 @@ pub(super) struct Session {
     last_command: Option<&'static str>,
     // Bind approvals to elements actually returned to this terminal, not agent-supplied labels.
     elements: HashMap<String, (String, String)>,
+    /// Ring buffer of requests this terminal's clients made, for `rowser audit`.
+    audit: VecDeque<Value>,
     pending: Option<Pending>,
     waiting: bool,
     next_refresh: Instant,
@@ -445,6 +539,7 @@ impl Session {
         store: &WorkspaceStore,
         recent: &[String],
         live: &HashMap<String, LiveTab>,
+        console: &HashMap<String, VecDeque<Value>>,
     ) -> Option<Dispatch> {
         if self.pending.is_some() {
             return self.poll(store, live);
@@ -483,14 +578,43 @@ impl Session {
             Query::Selection(_) => "selection",
             Query::Snapshot(_) => "snapshot",
             Query::Screenshot(_) => "screenshot",
+            Query::Wait(..) => "wait",
+            Query::Console(_) => "console",
+            Query::Requests(_) => "requests",
+            Query::Extract(..) => "extract",
+            Query::Audit => "audit",
+            Query::Note(_) => "note",
+            Query::Annotate(..) => "annotate",
+            Query::Layouts => "layouts",
+            Query::SaveLayout(_) => "save_layout",
+            Query::RestoreLayout(_) => "restore_layout",
+            Query::DeleteLayout(_) => "delete_layout",
+            Query::ExportLayout(_) => "export_layout",
             Query::Act(..) => "control",
         });
+        self.audit.push_back(json!({
+            "time": unix_secs(),
+            "client": match &req.client {
+                BridgeClient::Shell => "shell",
+                BridgeClient::Paired(..) => "agent",
+                BridgeClient::Pair(..) => "pair",
+            },
+            "command": self.last_command.unwrap_or("?"),
+        }));
+        if self.audit.len() > 100 {
+            self.audit.pop_front();
+        }
         if matches!(req.query, Query::Status) {
             let _ = req
                 .reply
                 .send(json!({"connected":true,"scope":self.scope.name(),"paired":matches!(req.client,BridgeClient::Paired(_)),
                 "screenshots":self.access.screenshots,"control":self.access.control,"auto_approve":self.access.auto_approve,
                 "shared_tabs":store.state.tabs.iter().filter(|t|self.scope.allows(t)).count()}));
+            return None;
+        }
+        if matches!(req.query, Query::Audit) {
+            let entries: Vec<Value> = self.audit.iter().cloned().collect();
+            let _ = req.reply.send(json!(entries));
             return None;
         }
         if self.scope == Scope::Off {
@@ -563,6 +687,46 @@ impl Session {
             });
             return self.poll(store, live);
         }
+        // Workspace layout snapshots. Listing/export are read-only; save/restore/delete
+        // are workspace-level mutations with no target tab, control-gated and unprompted.
+        if let Query::Layouts = &req.query {
+            let layouts: Vec<Value> = store
+                .list_layouts()
+                .into_iter()
+                .map(|(name, created_at, folders, tabs)| {
+                    json!({"name": name, "created_at": created_at, "folders": folders, "tabs": tabs})
+                })
+                .collect();
+            let _ = req.reply.send(json!(layouts));
+            return None;
+        }
+        if let Query::ExportLayout(name) = &req.query {
+            match store.layout_markdown(name) {
+                Some(markdown) => {
+                    let _ = req
+                        .reply
+                        .send(json!({"name": name.trim(), "markdown": markdown}));
+                }
+                None => {
+                    let _ = req.reply.send(json!({"error":
+                        "No saved layout with that name. Use rowser layouts to list them."}));
+                }
+            }
+            return None;
+        }
+        if matches!(
+            req.query,
+            Query::SaveLayout(_) | Query::RestoreLayout(_) | Query::DeleteLayout(_)
+        ) {
+            self.pending = Some(Pending {
+                key: uuid::Uuid::new_v4().to_string(),
+                id: String::new(),
+                url: String::new(),
+                stage: Stage::Ready,
+                request: req,
+            });
+            return self.poll(store, live);
+        }
         if matches!(req.query, Query::Folders) {
             let folders: Vec<_> = match &self.scope {
                 Scope::Workspace => store
@@ -607,7 +771,14 @@ impl Session {
             _ => viewed().next().map(|t| t.id.as_str()),
         };
         let target = match &req.query {
-            Query::Status | Query::Folders => unreachable!(),
+            Query::Status | Query::Folders | Query::Audit => unreachable!(),
+            // Handled inline (Layouts/ExportLayout) or via pending (Save/Restore/Delete)
+            // before this match, so they never reach target resolution.
+            Query::Layouts
+            | Query::SaveLayout(_)
+            | Query::RestoreLayout(_)
+            | Query::DeleteLayout(_)
+            | Query::ExportLayout(_) => unreachable!(),
             Query::Tabs | Query::Recent => {
                 let describe = |t: &Tab| {
                     let folder = t
@@ -621,6 +792,7 @@ impl Session {
                         "url": t.url,
                         "folder_id": t.folder_id,
                         "folder": folder,
+                        "note": t.note,
                         "loaded": live.get(&t.id).is_some_and(|l| l.browser.is_some()),
                         "current": Some(t.id.as_str()) == default,
                     })
@@ -643,7 +815,13 @@ impl Session {
             | Query::Selection(id)
             | Query::Snapshot(id)
             | Query::Screenshot(id)
-            | Query::Act(id, _) => id.as_deref().or(default),
+            | Query::Console(id)
+            | Query::Requests(id)
+            | Query::Wait(id, _)
+            | Query::Extract(id, _)
+            | Query::Note(id)
+            | Query::Annotate(id, _) => id.as_deref().or(default),
+            Query::Act(id, _) => id.as_deref().or(default),
         };
         let Some(tab) = target
             .and_then(|id| store.tab(id))
@@ -654,6 +832,19 @@ impl Session {
                 .send(json!({"error":"Tab not shared. Use rowser tabs to choose an ID."}));
             return None;
         };
+        if let Query::Console(_) = &req.query {
+            let messages = console.get(tab.id.as_str()).cloned().unwrap_or_default();
+            let _ = req
+                .reply
+                .send(json!({"id": tab.id, "url": tab.url, "messages": messages}));
+            return None;
+        }
+        if let Query::Note(_) = &req.query {
+            let _ = req
+                .reply
+                .send(json!({"id": tab.id, "url": tab.url, "note": tab.note}));
+            return None;
+        }
         if let Query::Act(_, Action::MoveTab { folder }) = &req.query {
             if self.scope != Scope::Workspace {
                 let _ = req
@@ -828,6 +1019,14 @@ impl Session {
         if let Err(reason) = access.check(&p.request.query) {
             return fail(p, reason);
         }
+        // Waits have their own deadline handling so timeouts describe the condition.
+        if matches!(p.request.query, Query::Wait(_, _)) {
+            let Query::Wait(_, spec) = &p.request.query else {
+                unreachable!()
+            };
+            let spec = spec.clone();
+            return Self::poll_wait(p, spec, scope, store, live, pending);
+        }
         if Instant::now() + Duration::from_millis(250) >= p.request.deadline {
             return fail(p, "Browser request timed out");
         }
@@ -861,12 +1060,32 @@ impl Session {
             *pending = Some(p);
             return None;
         }
+        // Workspace layout snapshots are workspace-level (no target tab) and always
+        // dispatched at Stage::Ready; they were control-gated in Access::check.
+        if let Query::SaveLayout(name) = &p.request.query {
+            let name = name.trim().to_owned();
+            return Some(Dispatch::SaveLayout(name, p));
+        }
+        if let Query::DeleteLayout(name) = &p.request.query {
+            let name = name.trim().to_owned();
+            return Some(Dispatch::DeleteLayout(name, p));
+        }
+        if let Query::RestoreLayout(name) = &p.request.query {
+            let name = name.trim().to_owned();
+            return Some(Dispatch::RestoreLayout(name, p));
+        }
         let Some(tab) = store
             .tab(&p.id)
             .filter(|t| t.url == p.url && scope.allows(t))
         else {
             return fail(p, "Tab changed or access revoked");
         };
+        if let Query::Annotate(_, note) = &p.request.query {
+            // Benign, control-gated metadata write; no per-action prompt.
+            let id = p.id.clone();
+            let note = note.clone();
+            return Some(Dispatch::Annotate(id, note, p));
+        }
         if let Query::Act(_, Action::MoveTab { folder }) = &p.request.query {
             if *scope != Scope::Workspace {
                 return fail(p, "Sharing changed");
@@ -939,7 +1158,8 @@ impl Session {
         }
         let mut dispatch = None;
         match &p.stage {
-            Stage::Confirm(_) | Stage::Renderer | Stage::ScreenshotStarting => (),
+            // Waits branch off before this match; their stage is managed by poll_wait.
+            Stage::Confirm(_) | Stage::Renderer | Stage::ScreenshotStarting | Stage::Waiting { .. } => (),
             Stage::NativeInput(browser_id) => {
                 if browser.identifier() != *browser_id || browser.is_loading() != 0 {
                     return fail(p, "Page changed before input. Inspect again.");
@@ -1004,6 +1224,11 @@ impl Session {
                         Query::Selection(_) => {
                             Some(json!({"url":p.url,"action":{"kind":"selection"}}))
                         }
+                        Query::Requests(_) => {
+                            Some(json!({"url":p.url,"action":{"kind":"network"}}))
+                        }
+                        Query::Extract(_, selector) => Some(json!({"url":p.url,
+                            "action":{"kind":"extract","selector":selector}})),
                         // Do not send key or text content to the renderer for the focus check.
                         Query::Act(
                             _,
@@ -1034,6 +1259,76 @@ impl Session {
         }
         *pending = Some(p);
         dispatch
+    }
+
+    /// One tick of a `Query::Wait`. Store/runtime conditions complete without the
+    /// renderer; text/selector conditions probe the page until they hold or time out.
+    fn poll_wait(
+        mut p: Pending,
+        spec: WaitSpec,
+        scope: &Scope,
+        store: &WorkspaceStore,
+        live: &HashMap<String, LiveTab>,
+        pending: &mut Option<Pending>,
+    ) -> Option<Dispatch> {
+        let finish = |p: Pending, result: Value| {
+            let _ = p.request.reply.send(result);
+            None
+        };
+        let Some(tab) = store.tab(&p.id).filter(|t| scope.allows(t)) else {
+            return finish(p, json!({"error":"Tab not shared. Use rowser tabs to choose an ID."}));
+        };
+        if live.get(&p.id).is_none() {
+            return finish(p, json!({"error":"Tab asleep or closed. Open it and wait again."}));
+        }
+        let url_ok = match &spec.url_changed {
+            None => true,
+            Some(pat) => tab.url != p.url && (pat.is_empty() || tab.url.contains(pat.as_str())),
+        };
+        let loading = live
+            .get(&p.id)
+            .and_then(|l| l.browser.as_ref())
+            .map(|b| b.is_loading() != 0);
+        let load_ok = !spec.load || loading == Some(false);
+        let expired = Instant::now() + Duration::from_millis(500) >= p.request.deadline;
+        if spec.text.is_none() && spec.selector.is_none() {
+            if load_ok && url_ok {
+                return finish(p, json!({"id": tab.id, "url": tab.url, "ok": true}));
+            }
+            if expired {
+                *pending = None;
+                return finish(p, json!({"error": wait_timeout(&spec)}));
+            }
+            *pending = Some(p);
+            return None;
+        }
+        if expired {
+            *pending = None;
+            return finish(p, json!({"error": wait_timeout(&spec)}));
+        }
+        let due = match &p.stage {
+            Stage::Waiting { check_due } => *check_due,
+            _ => Instant::now(),
+        };
+        if Instant::now() < due {
+            *pending = Some(p);
+            return None;
+        }
+        let Some(browser) = live.get(&p.id).and_then(|l| l.browser.as_ref()) else {
+            *pending = None;
+            return finish(p, json!({"error":"Tab asleep or closed. Open it and wait again."}));
+        };
+        let (key, id) = (p.key.clone(), p.id.clone());
+        let payload = json!({"url": tab.url, "action": {"kind": "check",
+            "text": spec.text, "selector": spec.selector}});
+        p.stage = Stage::Waiting { check_due: Instant::now() + Duration::from_millis(700) };
+        *pending = Some(p);
+        Some(Dispatch::Renderer(
+            browser.clone(),
+            id,
+            key,
+            Some(payload.to_string()),
+        ))
     }
 }
 
@@ -1104,6 +1399,7 @@ impl BrowserController {
                         access: Access::default(),
                         last_command: None,
                         elements: HashMap::new(),
+                        audit: VecDeque::new(),
                         pending: None,
                         waiting: false,
                         next_refresh: Instant::now(),
@@ -1249,14 +1545,58 @@ impl BrowserController {
             }
             let p = session.pending.take().unwrap();
             let Some(tab) = store.tab(id) else { return };
-            // A navigation, folder move, or revocation during capture must not leak a result.
-            if id != p.id
-                || url != p.url
-                || url != tab.url
-                || (matches!(&p.request.client,BridgeClient::Paired(token) if !session.pairing.authorize(token)))
+            let revoked = (matches!(&p.request.client,BridgeClient::Paired(token) if !session.pairing.authorize(token)))
                 || !session.scope.valid(store, owner)
-                || !session.scope.allows(tab)
-            {
+                || !session.scope.allows(tab);
+            if matches!(p.stage, Stage::Waiting { .. }) {
+                // A wait re-evaluates every condition on each probe; only an invalid
+                // selector ends early. A navigation during a wait is not a revocation.
+                if id != p.id || revoked {
+                    return;
+                }
+                let Ok(data) = serde_json::from_str::<Value>(raw) else {
+                    return;
+                };
+                if data["selector_error"] == true {
+                    let _ = p.request.reply
+                        .send(json!({"error":"Invalid CSS selector. Inspect the page and retry."}));
+                    return;
+                }
+                let Query::Wait(_, spec) = &p.request.query else {
+                    session.pending = Some(p);
+                    return;
+                };
+                let spec = spec.clone();
+                let url_ok = match &spec.url_changed {
+                    None => true,
+                    Some(pat) => {
+                        tab.url != p.url && (pat.is_empty() || tab.url.contains(pat.as_str()))
+                    }
+                };
+                let load_ok = !spec.load
+                    || live_tabs
+                        .get(id)
+                        .and_then(|l| l.browser.as_ref())
+                        .is_some_and(|b| b.is_loading() == 0);
+                let text_ok = spec.text.is_none() || data["text_found"] == true;
+                let sel_ok = spec.selector.is_none() || data["visible"] == true;
+                if url_ok && load_ok && text_ok && sel_ok {
+                    let _ = p.request.reply
+                        .send(json!({"id": id, "url": tab.url, "ok": true}));
+                    return;
+                }
+                if Instant::now() + Duration::from_millis(500) >= p.request.deadline {
+                    let _ = p.request.reply.send(json!({"error": wait_timeout(&spec)}));
+                    return;
+                }
+                session.pending = Some(Pending {
+                    stage: Stage::Waiting { check_due: Instant::now() + Duration::from_millis(700) },
+                    ..p
+                });
+                return;
+            }
+            // A navigation, folder move, or revocation during capture must not leak a result.
+            if id != p.id || url != p.url || url != tab.url || revoked {
                 return;
             }
             let Ok(data) = serde_json::from_str::<Value>(raw) else {
@@ -1311,10 +1651,23 @@ impl BrowserController {
                 let _ = p.request.reply.send(result);
                 return;
             }
+            if matches!(p.request.query, Query::Requests(_) | Query::Extract(..)) {
+                let mut result = json!({"id": id, "url": url});
+                match &p.request.query {
+                    Query::Requests(_) => result["requests"] = data["requests"].clone(),
+                    Query::Extract(..) => {
+                        result["matches"] = data["matches"].clone();
+                        result["count"] = data["count"].clone();
+                    }
+                    _ => unreachable!(),
+                }
+                let _ = p.request.reply.send(result);
+                return;
+            }
             if !data["selection"].is_string() {
                 return;
             }
-            let mut result = json!({"id":id,"title":tab.display_title(),"url":url,"selection":data["selection"]});
+            let mut result = json!({"id":id,"title":tab.display_title(),"url":url,"selection":data["selection"],"note":tab.note});
             if matches!(p.request.query, Query::Read(_)) {
                 result["text"] = data["text"].clone();
             }
@@ -1331,6 +1684,7 @@ impl BrowserController {
             store,
             terminals,
             live_tabs,
+            console_log,
             ..
         } = &mut *ctrl;
         let mut dirty = false;
@@ -1387,7 +1741,7 @@ impl BrowserController {
                     events.push((browser.clone(), status));
                 }
             }
-            if let Some(capture) = session.query(store, &terminals.recent, live_tabs) {
+            if let Some(capture) = session.query(store, &terminals.recent, live_tabs, console_log) {
                 captures.push(capture);
             }
             // One in-flight buffer until xterm finishes parsing; large jobs backpressure through the PTY.
@@ -1554,6 +1908,102 @@ impl BrowserController {
                     Self::spawn_background_tab_on_ui(this, &id);
                     Self::sync_ui_on_ui(this, false);
                 }
+                Dispatch::Annotate(tab_id, note, p) => {
+                    let result = {
+                        let mut ctrl = this.lock().unwrap();
+                        match ctrl.store.set_tab_note(&tab_id, note) {
+                            Some(note) => {
+                                ctrl.schedule_persist_locked();
+                                json!({"id": tab_id, "note": note, "ok": true})
+                            }
+                            None => json!({"error": "Could not annotate tab."}),
+                        }
+                    };
+                    let _ = p.request.reply.send(result);
+                }
+                Dispatch::SaveLayout(name, p) => {
+                    let result = {
+                        let mut ctrl = this.lock().unwrap();
+                        match ctrl.store.save_layout(&name) {
+                            Some(saved) => {
+                                ctrl.schedule_persist_locked();
+                                json!({"name": saved, "ok": true})
+                            }
+                            None => {
+                                json!({"error": "Expected a layout name of 1–80 characters."})
+                            }
+                        }
+                    };
+                    let _ = p.request.reply.send(result);
+                }
+                Dispatch::DeleteLayout(name, p) => {
+                    let result = {
+                        let mut ctrl = this.lock().unwrap();
+                        if ctrl.store.delete_layout(&name) {
+                            ctrl.schedule_persist_locked();
+                            json!({"name": name.trim(), "deleted": true, "ok": true})
+                        } else {
+                            json!({"error": "No saved layout with that name."})
+                        }
+                    };
+                    let _ = p.request.reply.send(result);
+                }
+                Dispatch::RestoreLayout(name, p) => {
+                    let outcome = {
+                        let mut ctrl = this.lock().unwrap();
+                        match ctrl.store.restore_layout(&name) {
+                            None => Err("No saved layout with that name. Use rowser layouts to list them.".to_string()),
+                            Some((restored_ids, active)) => {
+                                let live_web_ids: Vec<String> =
+                                    ctrl.live_tabs.keys().cloned().collect();
+                                let mut to_close = Vec::new();
+                                for id in &live_web_ids {
+                                    if restored_ids.contains(id) {
+                                        continue;
+                                    }
+                                    if ctrl.store.tab(id).is_some_and(|t| {
+                                        !t.is_permanent()
+                                            && t.terminal_cwd.is_none()
+                                            && is_web(&t.url)
+                                    }) {
+                                        to_close.push(id.clone());
+                                    }
+                                }
+                                let to_spawn: Vec<String> = restored_ids
+                                    .iter()
+                                    .filter(|id| !ctrl.live_tabs.contains_key(*id))
+                                    .cloned()
+                                    .collect();
+                                ctrl.schedule_persist_locked();
+                                Ok((restored_ids, active, to_close, to_spawn))
+                            }
+                        }
+                    };
+                    match outcome {
+                        Err(error) => {
+                            let _ = p.request.reply.send(json!({"error": error}));
+                        }
+                        Ok((restored_ids, active, to_close, to_spawn)) => {
+                            if !to_close.is_empty() {
+                                Self::destroy_live_tabs_on_ui(this, &to_close);
+                            }
+                            for id in &to_spawn {
+                                Self::spawn_background_tab_on_ui(this, id);
+                            }
+                            if let Some(active) = active {
+                                Self::show_or_spawn_tab_on_ui(this, &active, true);
+                            }
+                            Self::sync_ui_on_ui(this, false);
+                            let _ = p.request.reply.send(json!({
+                                "name": name.trim(),
+                                "restored": restored_ids.len(),
+                                "closed": to_close.len(),
+                                "opened": to_spawn.len(),
+                                "ok": true
+                            }));
+                        }
+                    }
+                }
                 Dispatch::Input(browser, p) => {
                     let Query::Act(_, action) = &p.request.query else {
                         continue;
@@ -1578,7 +2028,7 @@ impl BrowserController {
                     );
                     send_renderer_request(
                         &browser,
-                        MSG_ASSISTANT_EXTRACT_CONTEXT,
+                        MSG_PAGE_EXTRACT_CONTEXT,
                         Some(&key),
                         payload.as_deref(),
                     );
@@ -1587,7 +2037,7 @@ impl BrowserController {
                     let (was_bg, viewport) =
                         Self::prepare_background_tab_on_ui(this, &tab_id, Duration::ZERO);
                     let (tx, rx) = std::sync::mpsc::channel();
-                    let reg = assistant::capture_viewport(
+                    let reg = bridge::capture_viewport(
                         &browser,
                         Box::new(move |data| {
                             let _ = tx.send(data);
@@ -1918,5 +2368,183 @@ mod tests {
         assert!(!page.valid(&store, &shell));
         store.move_tab(&shell, None, None);
         assert!(!group.valid(&store, &shell));
+    }
+
+    #[test]
+    fn waits_validate_conditions_and_fail_fast_when_unreachable() {
+        let temp = tempfile::tempdir().unwrap();
+        let pairing = Pairing::restore(temp.path(), "shell", "local");
+        let mut store = WorkspaceStore::new_default();
+        let web = store.create_tab(Some("https://example.com/".into()), None, false);
+        let live = HashMap::new();
+        // Waits are read-only: plain inspection access is enough.
+        let access = Access::default();
+        let spec = |load: bool| WaitSpec { timeout_ms: 30_000, load, ..Default::default() };
+        assert!(access.check(&Query::Wait(None, spec(true))).is_ok());
+        assert!(access
+            .check(&Query::Wait(None, WaitSpec::default()))
+            .unwrap_err()
+            .contains("Wait needs"));
+        assert!(access
+            .check(&Query::Wait(None, WaitSpec { timeout_ms: 121_000, load: true, ..Default::default() }))
+            .is_err());
+        assert!(access
+            .check(&Query::Wait(None, WaitSpec { timeout_ms: 30_000, load: true, selector: Some("x".repeat(513)), ..Default::default() }))
+            .is_err());
+        assert!(access.check(&Query::Extract(None, "h1".into())).is_ok());
+        assert!(access.check(&Query::Extract(None, String::new())).is_err());
+
+        let request = |query| {
+            let (reply, rx) = std::sync::mpsc::channel();
+            (
+                Some(Pending {
+                    key: "test".into(),
+                    id: web.id.clone(),
+                    url: web.url.clone(),
+                    stage: Stage::Ready,
+                    request: Request {
+                        client: BridgeClient::Shell,
+                        query,
+                        deadline: Instant::now() + Duration::from_secs(30),
+                        reply,
+                    },
+                }),
+                rx,
+            )
+        };
+        let poll = |p: &mut Option<Pending>| {
+            Session::poll_pending(p, &Scope::Workspace, Access::default(), &pairing, &store, &live)
+        };
+        // A wait on a known tab without a live browser fails immediately instead of
+        // burning its deadline.
+        let (mut p, rx) = request(Query::Wait(None, spec(true)));
+        assert!(poll(&mut p).is_none());
+        assert!(rx.try_recv().unwrap()["error"].as_str().unwrap().contains("asleep"));
+    }
+
+    #[test]
+    fn notes_are_read_only_and_annotate_requires_control() {
+        let temp = tempfile::tempdir().unwrap();
+        let pairing = Pairing::restore(temp.path(), "shell", "local");
+        let mut store = WorkspaceStore::new_default();
+        let web = store.create_tab(Some("https://example.com/".into()), None, false);
+        let live = HashMap::new();
+
+        // Reading a note is inspection-only: default access is enough.
+        let access = Access::default();
+        assert!(access.check(&Query::Note(None)).is_ok());
+
+        // Annotating is a control action; text is validated server-side.
+        assert!(access.check(&Query::Annotate(None, Some("hi".into()))).is_err());
+        let control = Access { control: true, ..Access::default() };
+        assert!(control.check(&Query::Annotate(None, Some("hi".into()))).is_ok());
+        assert!(control.check(&Query::Annotate(None, None)).is_ok(), "clear needs control only");
+        assert!(access.check(&Query::Annotate(None, None)).is_err());
+        assert!(control.check(&Query::Annotate(None, Some(String::new()))).is_err());
+        assert!(control.check(&Query::Annotate(None, Some("x".repeat(4001)))).is_err());
+        assert!(control.check(&Query::Annotate(None, Some("ok".repeat(2000)))).is_ok());
+
+        // Annotate dispatches through poll_pending as a benign mutation.
+        let (reply, _rx) = std::sync::mpsc::channel();
+        let mut p = Some(Pending {
+            key: "test".into(),
+            id: web.id.clone(),
+            url: web.url.clone(),
+            stage: Stage::Ready,
+            request: Request {
+                client: BridgeClient::Shell,
+                query: Query::Annotate(None, Some("review".into())),
+                deadline: Instant::now() + Duration::from_secs(30),
+                reply,
+            },
+        });
+        match Session::poll_pending(&mut p, &Scope::Workspace, control, &pairing, &store, &live) {
+            Some(Dispatch::Annotate(id, note, _)) => {
+                assert_eq!(id, web.id);
+                assert_eq!(note.as_deref(), Some("review"));
+            }
+            _ => panic!("expected Dispatch::Annotate"),
+        }
+    }
+
+    #[test]
+    fn local_documents_are_opt_in_and_extension_gated() {
+        // Safe read-only document types are valid destinations; arbitrary paths are not.
+        assert!(valid_destination("file:///home/u/study/index.html"));
+        assert!(valid_destination("file:///home/u/doc.pdf"));
+        assert!(valid_destination("file:///home/u/img.PNG"));
+        assert!(!valid_destination("file:///tmp"));
+        assert!(!valid_destination("file:///tmp/example"));
+        assert!(!valid_destination("file:///home/u/notes.txt"));
+
+        // is_web and sharing admit exactly the same set.
+        assert!(is_web("file:///home/u/study/index.html"));
+        assert!(!is_web("file:///tmp/example"));
+        let mut store = WorkspaceStore::new_default();
+        let doc = store.create_tab(Some("file:///home/u/study/index.html".into()), None, false);
+        let plain = store.create_tab(Some("file:///tmp/example".into()), None, false);
+        assert!(Scope::Workspace.allows(store.tab(&doc.id).unwrap()));
+        assert!(!Scope::Workspace.allows(store.tab(&plain.id).unwrap()));
+
+        // Control-gated new-tab accepts local documents, rejects arbitrary paths.
+        let control = Access { control: true, ..Access::default() };
+        let open = |url: &str| {
+            Query::Act(None, Action::NewTab { url: url.into(), folder: None, activate: false })
+        };
+        assert!(control.check(&open("file:///home/u/study/index.html")).is_ok());
+        assert!(control.check(&open("file:///tmp/example")).is_err());
+    }
+
+    #[test]
+    fn layout_snapshots_are_control_gated_and_dispatch() {
+        let temp = tempfile::tempdir().unwrap();
+        let pairing = Pairing::restore(temp.path(), "shell", "local");
+        let store = WorkspaceStore::new_default();
+        let live = HashMap::new();
+
+        // Listing and exporting are read-only: default access is enough.
+        let access = Access::default();
+        assert!(access.check(&Query::Layouts).is_ok());
+        assert!(access.check(&Query::ExportLayout("x".into())).is_ok());
+
+        // Save/restore/delete are control actions with server-side name validation.
+        assert!(access.check(&Query::SaveLayout("study".into())).is_err());
+        assert!(access.check(&Query::RestoreLayout("study".into())).is_err());
+        assert!(access.check(&Query::DeleteLayout("study".into())).is_err());
+        let control = Access { control: true, ..Access::default() };
+        assert!(control.check(&Query::SaveLayout("study".into())).is_ok());
+        assert!(control.check(&Query::RestoreLayout("study".into())).is_ok());
+        assert!(control.check(&Query::DeleteLayout("study".into())).is_ok());
+        assert!(control.check(&Query::SaveLayout("   ".into())).is_err(), "empty name");
+        assert!(control.check(&Query::SaveLayout("x".repeat(81))).is_err(), "over-long name");
+        assert!(control.check(&Query::SaveLayout("a\0b".into())).is_err(), "nul byte");
+        assert!(control.check(&Query::SaveLayout("x".repeat(80))).is_ok(), "80 chars ok");
+
+        // Each mutation dispatches through poll_pending with no target tab.
+        for (query, kind) in [
+            (Query::SaveLayout("study".into()), "save"),
+            (Query::RestoreLayout("study".into()), "restore"),
+            (Query::DeleteLayout("study".into()), "delete"),
+        ] {
+            let (reply, _rx) = std::sync::mpsc::channel();
+            let mut p = Some(Pending {
+                key: "test".into(),
+                id: String::new(),
+                url: String::new(),
+                stage: Stage::Ready,
+                request: Request {
+                    client: BridgeClient::Shell,
+                    query,
+                    deadline: Instant::now() + Duration::from_secs(30),
+                    reply,
+                },
+            });
+            match Session::poll_pending(&mut p, &Scope::Workspace, control, &pairing, &store, &live) {
+                Some(Dispatch::SaveLayout(name, _)) if kind == "save" => assert_eq!(name, "study"),
+                Some(Dispatch::RestoreLayout(name, _)) if kind == "restore" => assert_eq!(name, "study"),
+                Some(Dispatch::DeleteLayout(name, _)) if kind == "delete" => assert_eq!(name, "study"),
+                _ => panic!("expected a layout dispatch for {kind}"),
+            }
+        }
     }
 }

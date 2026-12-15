@@ -138,6 +138,45 @@
       window.scrollBy({top: action.pixels, behavior: 'instant'});
       return reply({ok: true, y: scrollY});
     }
+    if (action.kind === 'check') {
+      // Wait condition probe. Data only; the caller decides what to do with it.
+      let text_found = null;
+      if (typeof action.text === 'string') {
+        text_found = text(documents(), 400000).toLowerCase().includes(action.text.toLowerCase());
+      }
+      let shown = null;
+      if (typeof action.selector === 'string') {
+        try {
+          let els = [];
+          for (const frame of documents()) els = els.concat(queryDeep(frame.doc, action.selector));
+          shown = els.some(visible);
+        } catch (_) { return reply({selector_error: true}); }
+      }
+      return reply({text_found, visible: shown});
+    }
+    if (action.kind === 'network') {
+      const requests = performance.getEntriesByType('resource').slice(-200).map(e => ({
+        url: e.name, type: e.initiatorType || undefined,
+        status: e.responseStatus || undefined, ms: Math.round(e.duration),
+        kb: Math.round((e.transferSize || 0) / 1024),
+      }));
+      return reply({requests});
+    }
+    if (action.kind === 'extract') {
+      let els = [];
+      try {
+        for (const frame of documents()) els = els.concat(queryDeep(frame.doc, action.selector));
+      } catch (_) { return reply({selector_error: true}); }
+      const matches = els.slice(0, 50).map(el => {
+        const attrs = {};
+        for (const name of ['href', 'src', 'alt', 'title', 'id', 'role', 'type']) {
+          const v = el.getAttribute?.(name);
+          if (v) attrs[name] = v.slice(0, 500);
+        }
+        return {tag: el.localName, text: (el.innerText || '').trim().slice(0, 2000), attrs};
+      });
+      return reply({matches, count: els.length});
+    }
     const entry = window.__rowserTerminalElements?.get(action.target);
     const el = entry?.node.deref();
     const doc = el?.ownerDocument;

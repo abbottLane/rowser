@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  A fast, Chromium-based desktop browser built in <strong>Rust</strong> (<code>cef-rs</code> + CEF Views) for developers and AI-assisted workflows — combining persistent nested tab folders, a live GitHub PR dashboard, embedded skin-matched terminals with approval-gated agent browser control, a multi-provider AI assistant drawer, a live audio FFT visualizer, and a free-moving Window-in-Window PiP deck.
+  A fast, Chromium-based desktop browser built in <strong>Rust</strong> (<code>cef-rs</code> + CEF Views) for developers and AI-assisted workflows — combining persistent nested tab folders, a live GitHub PR dashboard, embedded skin-matched terminals with approval-gated agent browser control, a live audio FFT visualizer, and a free-moving Window-in-Window PiP deck.
 </p>
 
 <p align="center">
@@ -36,7 +36,6 @@
 - **Built-In GitHub PRs Dashboard (`rowser://github`, `Ctrl+1`)**: Polls your open PRs and review requests every 60 seconds via your local `gh` CLI (`gh api graphql`) on a background thread — zero OAuth secrets stored by Rowser. Shows CI check rollup state, review decisions, mergeability, diff stats (`+additions / -deletions`), branches, comment counts, and instant filtering by title, repo, branch, or author.
 - **Embedded Terminals (`Ctrl+2`, `+ Terminal`)**: Full interactive login shells powered by offline-bundled `@xterm/xterm` 6.0 + `addon-fit`. Automatically inherits your OS shell (`.zshrc` / Oh My Zsh / aliases), Nerd Font fallbacks, and live Rowser skin colors. Jobs keep running across tab switches and background tab sleep.
 - **Agent Browser Control (`+ Pi`, Herdr & `rowser` CLI)**: Scoped, approval-gated browser access lets terminal agents read, snapshot, screenshot (including background tabs), scroll, click, fill, and organize tabs/folders via a local Unix socket. Ships with one-click **`+ Pi`** native tool integration, persistent **Herdr** workspace linking (`Connect agents`), and a standalone `rowser` CLI for any shell-capable agent.
-- **Multi-Provider AI Assistant Drawer (`Ctrl+Shift+A`)**: Right-side slide-out panel supporting **6 providers**: **Gemini** (`agy` CLI), **Claude** (`claude` CLI), **ChatGPT / Codex** (`codex` CLI), plus direct **Anthropic**, **OpenAI**, and **OpenRouter** API keys (stored in macOS Keychain or a `0600` local file, never in `workspace.json`). Extracts active-tab DOM text, selection, interactive CSS selectors, and optional viewport screenshots to answer questions or execute page actions.
 
 ### Media, Visualizer & Skins
 - **Live Audio FFT Visualizer & Now-Playing LCD**: Real-time 24-band logarithmic FFT spectrum analyzer and zero-crossing oscilloscope driven by live system audio (`parec` PipeWire/PulseAudio `@DEFAULT_MONITOR@` on Linux) — reacts automatically to Spotify, YouTube, Twitch, X, or any playing audio with zero API keys. Queries MPRIS D-Bus for live `♪ Artist — Track` ticker metadata. Click the visualizer to cycle `BARS` → `WAVE` → `OFF`.
@@ -74,6 +73,20 @@ rowser selection                                 # selected text in last web tab
 rowser read [tab_id]                             # selection + page text (up to 64k chars)
 rowser snapshot [tab_id]                         # visible text, scroll state, up to 120 interactive @refs
 rowser screenshot --output view.png [tab_id]     # capture viewport PNG (works on background tabs too)
+rowser console [tab_id]                          # recent renderer console messages (level, message, source, line)
+rowser requests [tab_id]                         # recent network requests (url, type, status, duration, size)
+rowser extract 'h1,a[href]' [tab_id]             # structured data for CSS matches across frames/shadow DOM (never code)
+rowser audit                                     # requests this terminal handled (time, client, command)
+rowser note [tab_id]                             # read a tab's annotation (sticky note); null when unset
+rowser annotate 'Reviewed — check CI' [tab_id]   # set a tab's annotation (requires control)
+rowser annotate --clear [tab_id]                 # clear a tab's annotation
+
+# Waiting (read-only; blocks until the condition holds or times out, default 30s, max 120s)
+rowser wait --load [tab_id]                      # page finished loading
+rowser wait --url-changed [tab_id]               # URL differs from now (optionally --url-changed=substring)
+rowser wait --text 'Signed in' [tab_id]          # case-insensitive page text appears
+rowser wait --selector 'button.confirm' [tab_id] # a visible element matches
+rowser wait --load --timeout 60 [tab_id]         # combine conditions (AND) and set a timeout
 
 # Interaction & organization (requires control permission; mutating actions prompt "Allow once" unless auto-approve is enabled)
 rowser scroll down 600 [tab_id]
@@ -84,18 +97,25 @@ rowser insert @ref 'Hello' [tab_id]              # insert at caret (up to 16k ch
 rowser press @ref Mod+B [tab_id]                 # Enter/Tab/Escape/Space/arrows/Home/End/Backspace/Delete/Mod+A,B,I,U,Z
 rowser navigate https://example.com/ [tab_id]
 rowser reload [tab_id]
-rowser new-tab https://docs.new/ --folder Work   # opens background tab (requires folder or all-tabs scope)
+rowser new-tab https://docs.new/ --folder Work   # opens background tab (requires folder or all-tabs scope); safe local file:// documents accepted
 rowser move-tab tab_abc --folder Work            # move shared tab into a folder or 'unfiled'
 rowser create-folder Research [--parent Work]
+
+# Workspace layout snapshots (save/restore/delete require control; listing/export are read-only)
+rowser layouts                                    # saved layouts (name, created_at, folder & tab counts)
+rowser save-layout 'Study session'                # snapshot the current folder + web-tab layout (terminals excluded)
+rowser restore-layout 'Study session'             # restore a layout, replacing current folders + web tabs
+rowser export-layout 'Study session'              # markdown export of a saved layout, grouped by folder
+rowser delete-layout 'Study session'
 ```
 
-> **Notes:** Same-origin iframes (up to 24 documents) are included in reads/snapshots; cross-origin frames are excluded. `@ref` handles refresh on every snapshot or navigation. Fixed commands only — no arbitrary script execution or OS-wide keystrokes.
+> **Notes:** Same-origin iframes (up to 24 documents) are included in reads/snapshots; cross-origin frames are excluded. `@ref` handles refresh on every snapshot or navigation. Fixed commands only — no arbitrary script execution or OS-wide keystrokes. Agents may open safe local `file://` documents (`.html/.htm/.xhtml/.pdf/.svg/.png/.jpg/.jpeg/.webp`); arbitrary paths, dotfiles, and other extensions are rejected. Tab annotations and workspace layout snapshots persist with the workspace.
 
 ### Native Pi Coding Agent & Herdr Integration
 
 Rowser bundles the Pi integration (`integrations/pi/rowser.ts`) directly inside its executable (you only need `pi` on your login shell `PATH`):
 
-- **One-click `+ Pi`:** Starts a fresh Pi session with native browser tools (`rowser_status`, `rowser_tabs`, `rowser_read`, `rowser_snapshot`, `rowser_screenshot`, `rowser_scroll`, `rowser_click`, `rowser_click_at`, `rowser_fill`, `rowser_insert`, `rowser_press`, `rowser_new_tab`, `rowser_move_tab`, `rowser_create_folder`, `rowser_navigate`, `rowser_reload`) talking directly over the local socket — screenshots arrive inline as image attachments with no temp files. Typing `pi` in `+ Terminal` also picks up the bundled launcher unless `--no-extensions` or a custom `~/.pi/agent/extensions/rowser.ts` is present.
+- **One-click `+ Pi`:** Starts a fresh Pi session with native browser tools — reading (`rowser_status`, `rowser_tabs`, `rowser_folders`, `rowser_read`, `rowser_selection`, `rowser_snapshot`, `rowser_screenshot`), waiting & inspection (`rowser_wait`, `rowser_console`, `rowser_requests`, `rowser_extract`, `rowser_audit`), annotations & workspace layouts (`rowser_note`, `rowser_annotate`, `rowser_layouts`, `rowser_save_layout`, `rowser_restore_layout`, `rowser_delete_layout`, `rowser_export_layout`), and control (`rowser_scroll`, `rowser_click`, `rowser_click_at`, `rowser_fill`, `rowser_insert`, `rowser_press`, `rowser_new_tab`, `rowser_move_tab`, `rowser_close_tab`, `rowser_activate_tab`, `rowser_create_folder`, `rowser_navigate`, `rowser_reload`) talking directly over the local socket — screenshots arrive inline as image attachments with no temp files. Typing `pi` in `+ Terminal` also picks up the bundled launcher unless `--no-extensions` or a custom `~/.pi/agent/extensions/rowser.ts` is present.
 - **Persistent Herdr Workspaces (`Connect agents`):** Run `herdr` inside a terminal, focus your target workspace, click **Connect agents**, pick permissions and scope, and authorize all Pi panes in that workspace (auto-installing `~/.pi/agent/extensions/rowser.ts` if missing and linking `~/.local/bin/rowser` across restarts). Private link credentials are stored `0600` under `~/.pi/agent/rowser-herdr/`.
 - **Single-Process Pairing (`Pair Pi`):** For an external Pi session in tmux/Herdr, load `integrations/pi/rowser.ts`, click **Pair Pi**, and enter the 2-minute one-time code via `/rowser pair` (valid up to 24 hours; never paste codes into chat).
 
@@ -217,7 +237,6 @@ rowser [--data-dir <PATH>] [--url <URL>] [--devtools] [URL]
 |---|---|
 | `Ctrl+1` / `Cmd+1` | Jump to permanent **GitHub PRs** pin |
 | `Ctrl+2` / `Cmd+2` | Jump to permanent **Terminal** pin |
-| `Ctrl+Shift+A` / `Cmd+Shift+A` | Toggle right-side **AI Assistant** drawer |
 | `Ctrl+T` / `Cmd+T` | New tab (in current folder) |
 | `Ctrl+W` / `Cmd+W` | Close active tab |
 | `Ctrl+Shift+T` / `Cmd+Shift+T` | Reopen last closed tab |
@@ -237,13 +256,13 @@ rowser [--data-dir <PATH>] [--url <URL>] [--devtools] [URL]
 ## Architecture
 
 - `src/model/` — Pure Rust workspace state machine (`WorkspaceStore`), nested folder cycle protection, undo-close stack, URL normalization, and atomic crash-safe JSON persistence (`WorkspacePersistence`).
-- `src/cef_app/` — CEF Views window & layout (`window.rs`, `controller.rs`, `handlers.rs`), `rowser://` custom scheme & strict CSP (`scheme.rs`), Window-in-Window PiP (`pip.rs`), site permissions (`permissions.rs`), macOS screen-share picker (`display_share.rs`), and the 6-provider AI assistant (`assistant.rs`, `assistant_providers.rs`).
+- `src/cef_app/` — CEF Views window & layout (`window.rs`, `controller.rs`, `handlers.rs`), `rowser://` custom scheme & strict CSP (`scheme.rs`), Window-in-Window PiP (`pip.rs`), site permissions (`permissions.rs`), macOS screen-share picker (`display_share.rs`), and the renderer IPC bridge for agent page extraction/screenshots (`bridge.rs`).
 - `src/github.rs` — Background `gh api graphql` poller & parser for the permanent GitHub PRs dashboard.
 - `src/terminal.rs` & `src/terminal/` — PTY session host, skin palette sync, local Unix socket CLI bridge, Herdr workspace linker, and one-time Pi pairing.
 - `src/audio.rs` — Pure-Rust Radix-2 FFT spectrum analyzer, zero-crossing oscilloscope, PipeWire/PulseAudio monitor capture, and MPRIS D-Bus Now-Playing metadata reader.
 - `src/wake_lock.rs` — Cross-platform display wake lock (`systemd-inhibit` / macOS power assertion) held during PiP playback.
 - `src/mac.rs` — Native macOS `NSApplication` / `CefAppProtocol` delegate.
-- `src/ui/` — Self-contained HTML/CSS/JS chrome (`skin.css`, `sidebar.html`, `toolbar.html`, `newtab.html`, `github.html`, `terminal.html`, `assistant.html`, `settings.html`, `pip_bar.html`, plus offline-bundled MIT-licensed `@xterm/xterm` 6.0.0 and `@xterm/addon-fit` 0.11.0).
+- `src/ui/` — Self-contained HTML/CSS/JS chrome (`skin.css`, `sidebar.html`, `toolbar.html`, `newtab.html`, `github.html`, `terminal.html`, `settings.html`, `pip_bar.html`, plus offline-bundled MIT-licensed `@xterm/xterm` 6.0.0 and `@xterm/addon-fit` 0.11.0).
 - `integrations/pi/` — Bundled Pi Coding Agent extension (`rowser.ts`).
 
 ---

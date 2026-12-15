@@ -38,7 +38,46 @@ pub enum Query {
     Selection(Option<String>),
     Snapshot(Option<String>),
     Screenshot(Option<String>),
+    Wait(Option<String>, WaitSpec),
+    Console(Option<String>),
+    Requests(Option<String>),
+    Extract(Option<String>, String),
+    Audit,
+    /// Read a tab's annotation (read-only).
+    Note(Option<String>),
+    /// Set or clear a tab's annotation; `None` text clears (requires control).
+    Annotate(Option<String>, Option<String>),
+    /// List saved workspace layouts (read-only).
+    Layouts,
+    /// Save the current folder + web-tab layout under a name (requires control).
+    SaveLayout(String),
+    /// Restore a saved layout, replacing current folders + web tabs (requires control).
+    RestoreLayout(String),
+    /// Delete a saved layout (requires control).
+    DeleteLayout(String),
+    /// Markdown export of a saved layout (read-only).
+    ExportLayout(String),
     Act(Option<String>, Action),
+}
+
+/// Blocking conditions for `Query::Wait`. All listed conditions must hold.
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+pub struct WaitSpec {
+    /// Page finished loading (no navigation in flight).
+    #[serde(default)]
+    pub load: bool,
+    /// URL differs from the one at wait start. `Some(pattern)`: the new URL must contain it.
+    #[serde(default)]
+    pub url_changed: Option<String>,
+    /// Case-insensitive page text (all frames) contains this string.
+    #[serde(default)]
+    pub text: Option<String>,
+    /// A visible element matches this CSS selector.
+    #[serde(default)]
+    pub selector: Option<String>,
+    /// Milliseconds to wait before giving up. Bounded to 1–120 s by the CLI.
+    #[serde(default)]
+    pub timeout_ms: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -186,7 +225,12 @@ impl Bridge {
                     Client::Paired(token.into())
                 } else { continue; };
                 let (reply, rx) = mpsc::channel();
-                let timeout = Duration::from_secs(if matches!(query, Query::Act(..)) { 50 } else { 8 });
+                let timeout = Duration::from_secs(match &query {
+                    Query::Act(..) => 50,
+                    // Friendly timeout replies land ~4.5 s after the spec deadline; see poll_wait.
+                    Query::Wait(_, spec) => (spec.timeout_ms / 1000).clamp(1, 120) + 5,
+                    _ => 8,
+                });
                 let deadline = std::time::Instant::now() + timeout;
                 if tx.send(Request { client, query, reply, deadline }).is_err() { break; }
                 let result = rx.recv_timeout(timeout)
@@ -514,7 +558,7 @@ mod tests {
         assert!(result.status.success());
         let names: Vec<String> =
             serde_json::from_slice(&std::fs::read(tmp.path().join("tools.json")).unwrap()).unwrap();
-        assert_eq!(names.len(), 19);
+        assert_eq!(names.len(), 31);
         for name in [
             "rowser_new_tab",
             "rowser_close_tab",
@@ -525,6 +569,9 @@ mod tests {
             "rowser_click_at",
             "rowser_insert",
             "rowser_press",
+            "rowser_save_layout",
+            "rowser_restore_layout",
+            "rowser_export_layout",
         ] {
             assert!(names.iter().any(|n| n == name));
         }

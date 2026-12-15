@@ -5,6 +5,10 @@ use std::os::unix::fs::OpenOptionsExt;
 const HELP: &str = "rowser status | tabs | recent | folders
 rowser read [ID] | selection [ID] | snapshot [ID]
 rowser screenshot [ID] --output FILE.png
+rowser wait [--load|--url-changed[=PAT]|--text TEXT|--selector CSS] [--timeout SECS] [ID]
+rowser console [ID] | requests [ID] | extract CSS [ID] | audit
+rowser note [ID] | annotate TEXT [ID] | annotate --clear [ID]
+rowser layouts | save-layout NAME | restore-layout NAME | delete-layout NAME | export-layout NAME
 rowser new-tab URL [--folder ID|NAME] [--activate]
 rowser close-tab [ID] | activate-tab [ID]
 rowser move-tab [ID] --folder ID|NAME|none
@@ -30,6 +34,18 @@ pub fn is_cli_invocation(args: &[String]) -> bool {
                 | "selection"
                 | "snapshot"
                 | "screenshot"
+                | "wait"
+                | "console"
+                | "requests"
+                | "extract"
+                | "audit"
+                | "note"
+                | "annotate"
+                | "layouts"
+                | "save-layout"
+                | "restore-layout"
+                | "delete-layout"
+                | "export-layout"
                 | "new-tab"
                 | "close-tab"
                 | "activate-tab"
@@ -139,6 +155,72 @@ fn parse_create_folder(rest: &[&str]) -> io::Result<Query> {
     ))
 }
 
+fn parse_wait(rest: &[&str]) -> io::Result<Query> {
+    let mut load = false;
+    let mut url_changed: Option<Option<String>> = None;
+    let mut text = None;
+    let mut selector = None;
+    let mut timeout_ms = None;
+    let mut tab_id = None;
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i] {
+            "--load" => {
+                load = true;
+                i += 1;
+            }
+            "--url-changed" => {
+                url_changed = Some(None);
+                i += 1;
+            }
+            flag if flag.starts_with("--url-changed=") => {
+                url_changed = Some(Some(flag["--url-changed=".len()..].to_string()));
+                i += 1;
+            }
+            "--text" => {
+                let val = rest.get(i + 1).ok_or_else(|| io::Error::other(HELP))?;
+                text = Some((*val).to_string());
+                i += 2;
+            }
+            "--selector" => {
+                let val = rest.get(i + 1).ok_or_else(|| io::Error::other(HELP))?;
+                selector = Some((*val).to_string());
+                i += 2;
+            }
+            "--timeout" => {
+                let val = rest.get(i + 1).ok_or_else(|| io::Error::other(HELP))?;
+                let secs = val
+                    .strip_suffix('s')
+                    .unwrap_or(val)
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|n| (1..=120).contains(n))
+                    .ok_or_else(|| io::Error::other("Expected a timeout of 1–120 seconds"))?;
+                timeout_ms = Some(secs * 1000);
+                i += 2;
+            }
+            arg if tab_id.is_none() && !arg.starts_with('-') => {
+                tab_id = Some(arg.to_string());
+                i += 1;
+            }
+            _ => return Err(io::Error::other(HELP)),
+        }
+    }
+    if !load && url_changed.is_none() && text.is_none() && selector.is_none() {
+        return Err(io::Error::other(HELP));
+    }
+    Ok(Query::Wait(
+        tab_id,
+        WaitSpec {
+            load,
+            url_changed: url_changed.map(|p| p.unwrap_or_default()),
+            text,
+            selector,
+            timeout_ms: timeout_ms.unwrap_or(30_000),
+        },
+    ))
+}
+
 fn parse_click_at(rest: &[&str]) -> io::Result<Query> {
     if rest.len() < 2 {
         return Err(io::Error::other(HELP));
@@ -201,6 +283,23 @@ fn parse(args: &[String]) -> io::Result<(Query, Option<PathBuf>)> {
             output = Some(PathBuf::from(path));
             Query::Screenshot(Some((*tab).to_string()))
         }
+        ["wait", rest @ ..] => parse_wait(rest)?,
+        ["console"] | ["console", _] => Query::Console(args.get(1).cloned()),
+        ["requests"] | ["requests", _] => Query::Requests(args.get(1).cloned()),
+        ["extract", selector] | ["extract", selector, _] => {
+            Query::Extract(args.get(2).cloned(), selector.to_string())
+        }
+        ["audit"] => Query::Audit,
+        ["note"] | ["note", _] => Query::Note(args.get(1).cloned()),
+        ["annotate", "--clear"] => Query::Annotate(None, None),
+        ["annotate", "--clear", id] => Query::Annotate(Some(id.to_string()), None),
+        ["annotate", text] => Query::Annotate(None, Some(text.to_string())),
+        ["annotate", text, id] => Query::Annotate(Some(id.to_string()), Some(text.to_string())),
+        ["layouts"] => Query::Layouts,
+        ["save-layout", name] => Query::SaveLayout(name.to_string()),
+        ["restore-layout", name] => Query::RestoreLayout(name.to_string()),
+        ["delete-layout", name] => Query::DeleteLayout(name.to_string()),
+        ["export-layout", name] => Query::ExportLayout(name.to_string()),
         ["new-tab", rest @ ..] => parse_new_tab(rest)?,
         ["close-tab"] | ["close-tab", _] => Query::Act(args.get(1).cloned(), Action::CloseTab),
         ["activate-tab"] | ["activate-tab", _] => {
@@ -285,10 +384,11 @@ pub fn cli(args: &[String]) -> io::Result<()> {
     }
     let (query, output) = parse(args)?;
     let (socket, grant) = resolve_connection()?;
-    let timeout = if matches!(query, Query::Act(..)) {
-        55
-    } else {
-        12
+    let timeout = match &query {
+        Query::Act(..) => 55,
+        // The bridge answers friendly wait timeouts ~4.5 s after the spec deadline.
+        Query::Wait(_, spec) => (spec.timeout_ms / 1000).clamp(1, 120) + 6,
+        _ => 12,
     };
     let line = serde_json::to_string(&(grant, query))?;
     if line.len() >= MAX_REQUEST as usize {
@@ -339,6 +439,67 @@ mod tests {
             cmd(&["folders"]).unwrap().0,
             Query::Folders
         ));
+        assert!(matches!(
+            cmd(&["wait", "--load", "--timeout", "5", "tab"]).unwrap().0,
+            Query::Wait(Some(id), spec) if id == "tab" && spec.load && spec.timeout_ms == 5000
+        ));
+        assert!(matches!(
+            cmd(&["wait", "--url-changed=https://x.test/y", "--text", "done", "--selector", "main"])
+                .unwrap()
+                .0,
+            Query::Wait(None, spec)
+                if spec.url_changed.as_deref() == Some("https://x.test/y")
+                    && spec.text.as_deref() == Some("done")
+                    && spec.selector.as_deref() == Some("main")
+                    && spec.timeout_ms == 30_000
+        ));
+        assert!(cmd(&["wait"]).is_err());
+        assert!(cmd(&["wait", "--timeout", "500"]).is_err());
+        assert!(matches!(
+            cmd(&["console", "tab"]).unwrap().0,
+            Query::Console(Some(id)) if id == "tab"
+        ));
+        assert!(matches!(cmd(&["requests"]).unwrap().0, Query::Requests(None)));
+        assert!(matches!(
+            cmd(&["extract", "h1", "tab"]).unwrap().0,
+            Query::Extract(Some(id), sel) if id == "tab" && sel == "h1"
+        ));
+        assert!(matches!(cmd(&["audit"]).unwrap().0, Query::Audit));
+        assert!(matches!(cmd(&["note"]).unwrap().0, Query::Note(None)));
+        assert!(matches!(
+            cmd(&["note", "tab"]).unwrap().0,
+            Query::Note(Some(id)) if id == "tab"
+        ));
+        assert!(matches!(
+            cmd(&["annotate", "hi"]).unwrap().0,
+            Query::Annotate(None, Some(t)) if t == "hi"
+        ));
+        assert!(matches!(
+            cmd(&["annotate", "hi", "tab"]).unwrap().0,
+            Query::Annotate(Some(id), Some(t)) if id == "tab" && t == "hi"
+        ));
+        assert!(matches!(
+            cmd(&["annotate", "--clear", "tab"]).unwrap().0,
+            Query::Annotate(Some(id), None) if id == "tab"
+        ));
+        assert!(matches!(cmd(&["layouts"]).unwrap().0, Query::Layouts));
+        assert!(matches!(
+            cmd(&["save-layout", "study"]).unwrap().0,
+            Query::SaveLayout(n) if n == "study"
+        ));
+        assert!(matches!(
+            cmd(&["restore-layout", "study"]).unwrap().0,
+            Query::RestoreLayout(n) if n == "study"
+        ));
+        assert!(matches!(
+            cmd(&["delete-layout", "study"]).unwrap().0,
+            Query::DeleteLayout(n) if n == "study"
+        ));
+        assert!(matches!(
+            cmd(&["export-layout", "study"]).unwrap().0,
+            Query::ExportLayout(n) if n == "study"
+        ));
+        assert!(cmd(&["save-layout"]).is_err());
         assert!(matches!(
             cmd(&["new-tab", "https://docs.new", "--folder", "Work", "--activate"]).unwrap().0,
             Query::Act(None, Action::NewTab { folder: Some(f), activate: true, .. }) if f == "Work"

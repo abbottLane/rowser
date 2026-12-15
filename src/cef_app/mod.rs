@@ -1,5 +1,4 @@
-pub mod assistant;
-pub mod assistant_providers;
+pub mod bridge;
 pub mod controller;
 pub mod display_share;
 pub mod handlers;
@@ -11,9 +10,9 @@ pub mod window;
 use cef::*;
 use std::sync::{Arc, Mutex};
 
-use self::assistant::{
-    JS_EXTRACT_PAGE_CONTEXT, MSG_ASSISTANT_CONTEXT_RESULT, MSG_ASSISTANT_EXEC_JS,
-    MSG_ASSISTANT_EXEC_JS_RESULT, MSG_ASSISTANT_EXTRACT_CONTEXT,
+use self::bridge::{
+    JS_EXTRACT_PAGE_CONTEXT, MSG_PAGE_CONTEXT_RESULT, MSG_PAGE_EXEC_JS, MSG_PAGE_EXEC_JS_RESULT,
+    MSG_PAGE_EXTRACT_CONTEXT,
 };
 use self::controller::BrowserController;
 use self::handlers::PROCESS_MSG_CMD;
@@ -285,13 +284,13 @@ wrap_render_process_handler! {
                     let _ = eval_js_string_in_frame(frame, JS_PAUSE_ALL_VIDEOS);
                     1
                 }
-                MSG_ASSISTANT_EXTRACT_CONTEXT => {
+                MSG_PAGE_EXTRACT_CONTEXT => {
                     let turn_id = msg
                         .argument_list()
                         .filter(|a| a.size() > 0)
                         .map(|a| CefString::from(&a.string(0)).to_string())
                         .unwrap_or_default();
-                    // Use the assistant's request/reply plumbing, not its broader DOM
+                    // Use the terminal agent's request/reply plumbing, not its broader DOM
                     // extraction. A selection request never reads the body or form values.
                     let operation;
                     let script = if turn_id.starts_with("terminal:page:") {
@@ -306,7 +305,7 @@ wrap_render_process_handler! {
                     };
                     let json = eval_js_string_in_frame(frame, script)
                         .unwrap_or_else(|| "{}".to_string());
-                    let reply_name = CefString::from(MSG_ASSISTANT_CONTEXT_RESULT);
+                    let reply_name = CefString::from(MSG_PAGE_CONTEXT_RESULT);
                     if let Some(mut reply) = process_message_create(Some(&reply_name)) {
                         if let Some(args) = reply.argument_list() {
                             let tid = CefString::from(turn_id.as_str());
@@ -318,7 +317,7 @@ wrap_render_process_handler! {
                     }
                     1
                 }
-                MSG_ASSISTANT_EXEC_JS => {
+                MSG_PAGE_EXEC_JS => {
                     let action_id = msg
                         .argument_list()
                         .filter(|a| a.size() > 0)
@@ -331,7 +330,7 @@ wrap_render_process_handler! {
                         .unwrap_or_default();
                     let json = eval_js_string_in_frame(frame, &code)
                         .unwrap_or_else(|| r#"{"ok":false,"error":"JS execution failed"}"#.to_string());
-                    let reply_name = CefString::from(MSG_ASSISTANT_EXEC_JS_RESULT);
+                    let reply_name = CefString::from(MSG_PAGE_EXEC_JS_RESULT);
                     if let Some(mut reply) = process_message_create(Some(&reply_name)) {
                         if let Some(args) = reply.argument_list() {
                             let aid = CefString::from(action_id.as_str());
