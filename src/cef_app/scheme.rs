@@ -25,8 +25,10 @@ pub fn rowser_scheme_options() -> i32 {
 const CSP_TERMINAL: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; connect-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
 /// Defense-in-depth CSP for Rowser's built-in chrome UI HTML pages (blocks remote scripts,
-/// network fetches/XHR/WebSockets, iframes, and form posts while permitting favicons/avatars).
-const CSP_CHROME_HTML: &str = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' https: http: data:; font-src 'self' data:; connect-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+/// network fetches/XHR/WebSockets, iframes, and form posts while permitting compiled-in
+/// `rowser://` stylesheets/assets — e.g. `rowser://ui/skin.css` loaded from `rowser://github`,
+/// `rowser://settings`, and `rowser://newtab` — plus favicons/avatars).
+const CSP_CHROME_HTML: &str = "default-src 'none'; script-src 'self' rowser: 'unsafe-inline'; style-src 'self' rowser: 'unsafe-inline'; img-src 'self' rowser: https: http: data:; font-src 'self' rowser: data:; connect-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
 fn csp_for_asset(path: &str, mime_type: &str) -> Option<&'static str> {
     if mime_type != "text/html" {
@@ -202,5 +204,25 @@ wrap_resource_handler! {
             }
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn csp_allows_rowser_assets_across_internal_hosts() {
+        let gh_csp = csp_for_asset("/github", "text/html").unwrap();
+        let settings_csp = csp_for_asset("/settings", "text/html").unwrap();
+        assert!(gh_csp.contains("style-src 'self' rowser: 'unsafe-inline'"));
+        assert!(settings_csp.contains("img-src 'self' rowser:"));
+        assert!(gh_csp.contains("connect-src 'none'"));
+
+        let term_csp = csp_for_asset("/terminal", "text/html").unwrap();
+        assert!(term_csp.contains("script-src 'self'"));
+        assert!(!term_csp.contains("script-src 'self' rowser: 'unsafe-inline'"));
+
+        assert_eq!(csp_for_asset("/ui/skin.css", "text/css"), None);
     }
 }
