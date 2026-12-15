@@ -254,7 +254,7 @@ impl WorkspaceStore {
     /// Pin one dedicated terminal without opening a PTY or changing the active tab.
     /// On upgrade reuse a plain, unfiled shell so its tab-bound Herdr link survives.
     /// Never turn an ordinary navigation to the internal URL into a shell.
-    pub fn ensure_permanent_terminal_tab(&mut self) {
+    pub fn ensure_permanent_terminal_tab(&mut self) -> String {
         let existing = self
             .state
             .tabs
@@ -286,6 +286,7 @@ impl WorkspaceStore {
         tab.pinned = true;
         tab.terminal_cwd
             .get_or_insert_with(|| std::env::var("HOME").unwrap_or_else(|_| "/".into()));
+        id
     }
 
     /// Creates a new tab at the end of `folder_id` (or unfiled if `folder_id` is `None` or invalid).
@@ -967,6 +968,7 @@ impl WorkspaceStore {
             pip,
             permission_prompt: None,
             github: crate::github::GithubSummary::default(),
+            active_zoom_percent: 100,
         }
     }
 
@@ -1947,11 +1949,13 @@ mod tests {
         let mut store = WorkspaceStore::new_default();
         let pi = store.create_terminal(None, "/tmp".into());
         store.rename_tab(&pi, "Pi");
-        store.ensure_permanent_terminal_tab();
-        store.ensure_permanent_terminal_tab();
+        let pin_id1 = store.ensure_permanent_terminal_tab();
+        let pin_id2 = store.ensure_permanent_terminal_tab();
+        assert_eq!(pin_id1, pin_id2);
         assert_eq!(store.active_tab().unwrap().display_title(), "Pi");
         let pins: Vec<_> = store.state.tabs.iter().filter(|t| t.permanent).collect();
         assert_eq!(pins.len(), 1);
+        assert_eq!(pins[0].id, pin_id1);
         assert!(pins[0].pinned && pins[0].terminal_cwd.is_some());
         assert_eq!(pins[0].title, "Terminal");
     }

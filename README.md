@@ -257,6 +257,11 @@ rowser [--data-dir <PATH>] [--url <URL>] [URL]
 
 | Shortcut (Linux / macOS) | Action |
 |---|---|
+| `Ctrl+1` / `Cmd+1` | Jump to permanent GitHub PRs pin |
+| `Ctrl+2` / `Cmd+2` | Jump to permanent Terminal pin |
+| `Ctrl++` / `Cmd++` (`=`) | Zoom in active tab |
+| `Ctrl+-` / `Cmd+-` | Zoom out active tab |
+| `Ctrl+0` / `Cmd+0` | Reset active tab zoom to 100% |
 | `Ctrl+T` / `Cmd+T` | New tab (in current folder) |
 | `Ctrl+W` / `Cmd+W` | Close active tab |
 | `Ctrl+Shift+T` / `Cmd+Shift+T` | Reopen last closed tab |

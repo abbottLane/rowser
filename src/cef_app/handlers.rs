@@ -38,15 +38,19 @@ fn parse_cmd_from_process_message(message: Option<&mut ProcessMessage>) -> Optio
     }
 }
 
-fn handle_global_shortcut(
-    controller: &Arc<Mutex<BrowserController>>,
-    event: Option<&KeyEvent>,
-) -> bool {
-    let Some(ev) = event else {
-        return false;
-    };
+#[derive(Debug, PartialEq, Eq)]
+enum ShortcutAction {
+    Command(UiCommand),
+    NewTab,
+    CloseActiveTab,
+    FocusNewFolder,
+    TogglePip,
+    CycleTab { forward: bool },
+}
+
+fn match_global_shortcut(ev: &KeyEvent, terminal_limited: bool) -> Option<ShortcutAction> {
     if ev.type_ != KeyEventType::RAWKEYDOWN {
-        return false;
+        return None;
     }
 
     #[cfg(target_os = "macos")]
@@ -61,6 +65,9 @@ fn handle_global_shortcut(
     const VK_TAB: i32 = 0x09;
     const VK_LEFT: i32 = 0x25;
     const VK_RIGHT: i32 = 0x27;
+    const VK_0: i32 = 0x30;
+    const VK_1: i32 = 0x31;
+    const VK_2: i32 = 0x32;
     const VK_A: i32 = 0x41;
     const VK_B: i32 = 0x42;
     const VK_F: i32 = 0x46;
@@ -70,69 +77,102 @@ fn handle_global_shortcut(
     const VK_R: i32 = 0x52;
     const VK_T: i32 = 0x54;
     const VK_W: i32 = 0x57;
+    const VK_NUMPAD0: i32 = 0x60;
+    const VK_ADD: i32 = 0x6B;
+    const VK_SUBTRACT: i32 = 0x6D;
     const VK_F5: i32 = 0x74;
     const VK_F12: i32 = 0x7B;
+    const VK_OEM_PLUS: i32 = 0xBB;
     const VK_OEM_COMMA: i32 = 0xBC;
+    const VK_OEM_MINUS: i32 = 0xBD;
+
+    // Always active, including inside Linux terminal tabs (no shell conflict).
+    if ctrl && !alt && !shift && key == VK_1 {
+        return Some(ShortcutAction::Command(UiCommand::OpenGithub));
+    }
+    if ctrl && !alt && !shift && key == VK_2 {
+        return Some(ShortcutAction::Command(UiCommand::OpenTerminal));
+    }
+    if ctrl && !alt && (key == VK_OEM_PLUS || key == VK_ADD) {
+        return Some(ShortcutAction::Command(UiCommand::ZoomIn));
+    }
+    if ctrl && !alt && !shift && (key == VK_OEM_MINUS || key == VK_SUBTRACT) {
+        return Some(ShortcutAction::Command(UiCommand::ZoomOut));
+    }
+    if ctrl && !alt && !shift && (key == VK_0 || key == VK_NUMPAD0) {
+        return Some(ShortcutAction::Command(UiCommand::ZoomReset));
+    }
+
+    if terminal_limited {
+        return None;
+    }
 
     if ctrl && !alt && !shift && key == VK_OEM_COMMA {
-        BrowserController::post_command(controller, UiCommand::OpenSettings);
-        return true;
+        return Some(ShortcutAction::Command(UiCommand::OpenSettings));
     }
-
     if ctrl && !alt && !shift && key == VK_T {
-        BrowserController::post_shortcut_new_tab(controller);
-        return true;
+        return Some(ShortcutAction::NewTab);
     }
     if ctrl && !alt && shift && key == VK_T {
-        BrowserController::post_command(controller, UiCommand::ReopenClosedTab);
-        return true;
+        return Some(ShortcutAction::Command(UiCommand::ReopenClosedTab));
     }
     if ctrl && !alt && !shift && key == VK_W {
-        BrowserController::post_shortcut_close_active_tab(controller);
-        return true;
+        return Some(ShortcutAction::CloseActiveTab);
     }
     if ctrl && !alt && !shift && key == VK_L {
-        BrowserController::post_command(controller, UiCommand::FocusOmnibox);
-        return true;
+        return Some(ShortcutAction::Command(UiCommand::FocusOmnibox));
     }
     if ctrl && !alt && !shift && key == VK_B {
-        BrowserController::post_command(controller, UiCommand::ToggleSidebar);
-        return true;
+        return Some(ShortcutAction::Command(UiCommand::ToggleSidebar));
     }
     if ctrl && !alt && shift && key == VK_A {
-        BrowserController::post_command(controller, UiCommand::ToggleAssistant);
-        return true;
+        return Some(ShortcutAction::Command(UiCommand::ToggleAssistant));
     }
     if ctrl && !alt && shift && key == VK_F {
-        BrowserController::post_focus_new_folder(controller);
-        return true;
+        return Some(ShortcutAction::FocusNewFolder);
     }
     if ctrl && !alt && shift && key == VK_P {
-        BrowserController::post_shortcut_toggle_pip(controller);
-        return true;
+        return Some(ShortcutAction::TogglePip);
     }
     if (ctrl && !alt && !shift && key == VK_R) || (!ctrl && !alt && !shift && key == VK_F5) {
-        BrowserController::post_command(controller, UiCommand::Reload);
-        return true;
+        return Some(ShortcutAction::Command(UiCommand::Reload));
     }
     if (!ctrl && !alt && !shift && key == VK_F12) || (ctrl && !alt && shift && key == VK_I) {
-        BrowserController::post_command(controller, UiCommand::OpenDevtools { tab_id: None });
-        return true;
+        return Some(ShortcutAction::Command(UiCommand::OpenDevtools { tab_id: None }));
     }
     if !ctrl && alt && !shift && key == VK_LEFT {
-        BrowserController::post_command(controller, UiCommand::GoBack);
-        return true;
+        return Some(ShortcutAction::Command(UiCommand::GoBack));
     }
     if !ctrl && alt && !shift && key == VK_RIGHT {
-        BrowserController::post_command(controller, UiCommand::GoForward);
-        return true;
+        return Some(ShortcutAction::Command(UiCommand::GoForward));
     }
     if ctrl && !alt && key == VK_TAB {
-        BrowserController::post_cycle_tab(controller, !shift);
-        return true;
+        return Some(ShortcutAction::CycleTab { forward: !shift });
     }
 
-    false
+    None
+}
+
+fn handle_global_shortcut(
+    controller: &Arc<Mutex<BrowserController>>,
+    event: Option<&KeyEvent>,
+    terminal_limited: bool,
+) -> bool {
+    let Some(ev) = event else {
+        return false;
+    };
+    let Some(action) = match_global_shortcut(ev, terminal_limited) else {
+        return false;
+    };
+    match action {
+        ShortcutAction::Command(cmd) => BrowserController::post_command(controller, cmd),
+        ShortcutAction::NewTab => BrowserController::post_shortcut_new_tab(controller),
+        ShortcutAction::CloseActiveTab => BrowserController::post_shortcut_close_active_tab(controller),
+        ShortcutAction::FocusNewFolder => BrowserController::post_focus_new_folder(controller),
+        ShortcutAction::TogglePip => BrowserController::post_shortcut_toggle_pip(controller),
+        ShortcutAction::CycleTab { forward } => BrowserController::post_cycle_tab(controller, forward),
+    }
+    true
 }
 
 fn extract_first_favicon(icon_urls: Option<&mut CefStringList>) -> Option<String> {
@@ -179,7 +219,7 @@ wrap_client! {
         }
 
         fn keyboard_handler(&self) -> Option<KeyboardHandler> {
-            Some(RowserKeyboardHandler::new(self.controller.clone()))
+            Some(RowserKeyboardHandler::new(self.controller.clone(), false))
         }
 
         fn on_process_message_received(
@@ -297,9 +337,13 @@ wrap_client! {
         }
 
         fn keyboard_handler(&self) -> Option<KeyboardHandler> {
-            // Linux Ctrl+R, Ctrl+L, Ctrl+W, etc. belong to the foreground job.
-            if self.terminal && cfg!(target_os = "linux") { return None; }
-            Some(RowserKeyboardHandler::new(self.controller.clone()))
+            // Linux Ctrl+R, Ctrl+L, Ctrl+W, etc. belong to the foreground job; keep only
+            // non-conflicting pin jumps (Ctrl+1/2) and display zoom (Ctrl+/-/0).
+            let terminal_limited = self.terminal && cfg!(target_os = "linux");
+            Some(RowserKeyboardHandler::new(
+                self.controller.clone(),
+                terminal_limited,
+            ))
         }
 
         fn permission_handler(&self) -> Option<PermissionHandler> {
@@ -802,6 +846,7 @@ wrap_context_menu_handler! {
 wrap_keyboard_handler! {
     struct RowserKeyboardHandler {
         controller: Arc<Mutex<BrowserController>>,
+        terminal_limited: bool,
     }
 
     impl KeyboardHandler {
@@ -813,7 +858,7 @@ wrap_keyboard_handler! {
             _os_event: Option<&mut sys::XEvent>,
             _is_keyboard_shortcut: Option<&mut ::std::os::raw::c_int>,
         ) -> ::std::os::raw::c_int {
-            if handle_global_shortcut(&self.controller, event) {
+            if handle_global_shortcut(&self.controller, event, self.terminal_limited) {
                 1
             } else {
                 0
@@ -828,7 +873,7 @@ wrap_keyboard_handler! {
             _os_event: *mut u8,
             _is_keyboard_shortcut: Option<&mut ::std::os::raw::c_int>,
         ) -> ::std::os::raw::c_int {
-            if handle_global_shortcut(&self.controller, event) {
+            if handle_global_shortcut(&self.controller, event, self.terminal_limited) {
                 1
             } else {
                 0
@@ -886,20 +931,54 @@ fn close_popup_on_shortcut(browser: Option<&mut Browser>, event: Option<&KeyEven
         return false;
     }
     #[cfg(target_os = "macos")]
-    let primary = sys::cef_event_flags_t::EVENTFLAG_COMMAND_DOWN.0;
+    let primary = (ev.modifiers & sys::cef_event_flags_t::EVENTFLAG_COMMAND_DOWN.0) != 0;
     #[cfg(not(target_os = "macos"))]
-    let primary = sys::cef_event_flags_t::EVENTFLAG_CONTROL_DOWN.0;
-    let others = sys::cef_event_flags_t::EVENTFLAG_SHIFT_DOWN.0
-        | sys::cef_event_flags_t::EVENTFLAG_ALT_DOWN.0;
-    const VK_W: i32 = 0x57;
-    if ev.windows_key_code != VK_W || ev.modifiers & primary == 0 || ev.modifiers & others != 0 {
+    let primary = (ev.modifiers & sys::cef_event_flags_t::EVENTFLAG_CONTROL_DOWN.0) != 0;
+    if !primary {
         return false;
     }
-    if let Some(host) = browser.host() {
-        // Runs onbeforeunload, then CEF closes the hosting popup window (DoClose -> false).
-        host.close_browser(0);
+    let shift = (ev.modifiers & sys::cef_event_flags_t::EVENTFLAG_SHIFT_DOWN.0) != 0;
+    let alt = (ev.modifiers & sys::cef_event_flags_t::EVENTFLAG_ALT_DOWN.0) != 0;
+    if alt {
+        return false;
     }
-    true
+
+    const VK_0: i32 = 0x30;
+    const VK_W: i32 = 0x57;
+    const VK_NUMPAD0: i32 = 0x60;
+    const VK_ADD: i32 = 0x6B;
+    const VK_SUBTRACT: i32 = 0x6D;
+    const VK_OEM_PLUS: i32 = 0xBB;
+    const VK_OEM_MINUS: i32 = 0xBD;
+
+    if !shift && ev.windows_key_code == VK_W {
+        if let Some(host) = browser.host() {
+            // Runs onbeforeunload, then CEF closes the hosting popup window (DoClose -> false).
+            host.close_browser(0);
+        }
+        return true;
+    }
+    if ev.windows_key_code == VK_OEM_PLUS || ev.windows_key_code == VK_ADD {
+        if let Some(host) = browser.host() {
+            let next = super::controller::step_zoom_level(host.zoom_level(), 1);
+            host.set_zoom_level(next);
+        }
+        return true;
+    }
+    if !shift && (ev.windows_key_code == VK_OEM_MINUS || ev.windows_key_code == VK_SUBTRACT) {
+        if let Some(host) = browser.host() {
+            let next = super::controller::step_zoom_level(host.zoom_level(), -1);
+            host.set_zoom_level(next);
+        }
+        return true;
+    }
+    if !shift && (ev.windows_key_code == VK_0 || ev.windows_key_code == VK_NUMPAD0) {
+        if let Some(host) = browser.host() {
+            host.set_zoom_level(0.0);
+        }
+        return true;
+    }
+    false
 }
 
 /// `scheme://host[:port]` of a URL (used to label permission prompts).
@@ -959,4 +1038,89 @@ fn percent_encode_data_uri(input: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod shortcut_tests {
+    use super::{ShortcutAction, match_global_shortcut};
+    use crate::model::UiCommand;
+    use cef::{KeyEvent, KeyEventType, sys};
+
+    fn primary_mod() -> u32 {
+        #[cfg(target_os = "macos")]
+        {
+            sys::cef_event_flags_t::EVENTFLAG_COMMAND_DOWN.0
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            sys::cef_event_flags_t::EVENTFLAG_CONTROL_DOWN.0
+        }
+    }
+
+    fn key_event(windows_key_code: i32, modifiers: u32) -> KeyEvent {
+        KeyEvent {
+            type_: KeyEventType::RAWKEYDOWN,
+            modifiers,
+            windows_key_code,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn pin_and_zoom_shortcuts_match_in_browser_and_terminal() {
+        let p = primary_mod();
+        let shift = sys::cef_event_flags_t::EVENTFLAG_SHIFT_DOWN.0;
+
+        for limited in [false, true] {
+            assert_eq!(
+                match_global_shortcut(&key_event(0x31, p), limited),
+                Some(ShortcutAction::Command(UiCommand::OpenGithub))
+            );
+            assert_eq!(
+                match_global_shortcut(&key_event(0x32, p), limited),
+                Some(ShortcutAction::Command(UiCommand::OpenTerminal))
+            );
+            // Ctrl+=, Ctrl+Shift+= (Ctrl++), and Ctrl+Numpad+
+            assert_eq!(
+                match_global_shortcut(&key_event(0xBB, p), limited),
+                Some(ShortcutAction::Command(UiCommand::ZoomIn))
+            );
+            assert_eq!(
+                match_global_shortcut(&key_event(0xBB, p | shift), limited),
+                Some(ShortcutAction::Command(UiCommand::ZoomIn))
+            );
+            assert_eq!(
+                match_global_shortcut(&key_event(0x6B, p), limited),
+                Some(ShortcutAction::Command(UiCommand::ZoomIn))
+            );
+            // Ctrl+- and Ctrl+Numpad- (Ctrl+Shift+- stays free for terminal Ctrl+_)
+            assert_eq!(
+                match_global_shortcut(&key_event(0xBD, p), limited),
+                Some(ShortcutAction::Command(UiCommand::ZoomOut))
+            );
+            assert_eq!(
+                match_global_shortcut(&key_event(0x6D, p), limited),
+                Some(ShortcutAction::Command(UiCommand::ZoomOut))
+            );
+            assert_eq!(match_global_shortcut(&key_event(0xBD, p | shift), limited), None);
+            // Ctrl+0 and Ctrl+Numpad0
+            assert_eq!(
+                match_global_shortcut(&key_event(0x30, p), limited),
+                Some(ShortcutAction::Command(UiCommand::ZoomReset))
+            );
+            assert_eq!(
+                match_global_shortcut(&key_event(0x60, p), limited),
+                Some(ShortcutAction::Command(UiCommand::ZoomReset))
+            );
+        }
+
+        // Shell-conflicting shortcuts remain suppressed in terminal_limited mode.
+        assert_eq!(
+            match_global_shortcut(&key_event(0x57, p), false),
+            Some(ShortcutAction::CloseActiveTab)
+        );
+        assert_eq!(match_global_shortcut(&key_event(0x57, p), true), None);
+        assert_eq!(match_global_shortcut(&key_event(0x52, p), true), None);
+        assert_eq!(match_global_shortcut(&key_event(0x4C, p), true), None);
+    }
 }

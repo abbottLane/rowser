@@ -35,6 +35,57 @@ pub const TOOLBAR_URL: &str = "rowser://ui/toolbar.html";
 /// Subtle neon-slate frame border around the floating Window-in-Window Mini Deck.
 const PIP_FRAME_COLOR: u32 = 0xFF00_B8CC;
 
+/// Chromium's exponential zoom ratio (`zoom_factor = 1.2 ^ zoom_level`).
+const ZOOM_BASE: f64 = 1.2;
+
+/// Standard Chromium page zoom preset percentages (`Ctrl+` / `Ctrl-`).
+const ZOOM_PRESETS_PERCENT: &[u32] = &[
+    25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500,
+];
+
+pub(super) fn zoom_level_to_percent(level: f64) -> u32 {
+    if !level.is_finite() {
+        return 100;
+    }
+    let pct = (ZOOM_BASE.powf(level) * 100.0).round();
+    (pct as u32).clamp(
+        *ZOOM_PRESETS_PERCENT.first().unwrap(),
+        *ZOOM_PRESETS_PERCENT.last().unwrap(),
+    )
+}
+
+pub(super) fn zoom_percent_to_level(percent: u32) -> f64 {
+    if percent == 100 {
+        0.0
+    } else {
+        (percent as f64 / 100.0).ln() / ZOOM_BASE.ln()
+    }
+}
+
+/// Computes the next Chromium preset zoom level when zooming in (`delta > 0`),
+/// zooming out (`delta < 0`), or resetting (`delta == 0`).
+pub(super) fn step_zoom_level(current_level: f64, delta: i32) -> f64 {
+    if delta == 0 {
+        return 0.0;
+    }
+    let current_pct = zoom_level_to_percent(current_level);
+    let target_pct = if delta > 0 {
+        ZOOM_PRESETS_PERCENT
+            .iter()
+            .copied()
+            .find(|&p| p > current_pct)
+            .unwrap_or(*ZOOM_PRESETS_PERCENT.last().unwrap())
+    } else {
+        ZOOM_PRESETS_PERCENT
+            .iter()
+            .rev()
+            .copied()
+            .find(|&p| p < current_pct)
+            .unwrap_or(*ZOOM_PRESETS_PERCENT.first().unwrap())
+    };
+    zoom_percent_to_level(target_pct)
+}
+
 struct LiveTab {
     browser_view: BrowserView,
     browser: Option<Browser>,
@@ -306,6 +357,16 @@ impl BrowserController {
             .as_ref()
             .map(|g| g.summary())
             .unwrap_or_default();
+        snap.active_zoom_percent = self
+            .store
+            .state
+            .active_tab_id
+            .as_deref()
+            .and_then(|id| self.live_tabs.get(id))
+            .and_then(|lt| lt.browser.as_ref())
+            .and_then(|b| b.host())
+            .map(|h| zoom_level_to_percent(h.zoom_level()))
+            .unwrap_or(100);
         serde_json::to_string(&snap).unwrap_or_else(|_| "{}".to_string())
     }
 
@@ -1840,6 +1901,30 @@ impl BrowserController {
                 }
             }
 
+            UiCommand::OpenTerminal => {
+                let target_tab_id = {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    let term_id = ctrl.store.ensure_permanent_terminal_tab();
+                    ctrl.store.activate_tab(&term_id);
+                    ctrl.schedule_persist_locked();
+                    term_id
+                };
+                Self::show_or_spawn_tab_on_ui(this, &target_tab_id, true);
+                Self::sync_ui_on_ui(this, true);
+            }
+
+            UiCommand::ZoomIn => {
+                Self::adjust_active_zoom_on_ui(this, 1);
+            }
+
+            UiCommand::ZoomOut => {
+                Self::adjust_active_zoom_on_ui(this, -1);
+            }
+
+            UiCommand::ZoomReset => {
+                Self::adjust_active_zoom_on_ui(this, 0);
+            }
+
             UiCommand::GithubRefresh => {
                 let poller = {
                     let ctrl = this.lock().expect("controller lock poisoned");
@@ -2596,6 +2681,20 @@ impl BrowserController {
         let ctrl = this.lock().expect("controller lock poisoned");
         let active_id = ctrl.store.state.active_tab_id.as_ref()?;
         ctrl.live_tabs.get(active_id)?.browser.clone()
+    }
+
+    fn adjust_active_zoom_on_ui(this: &Arc<Mutex<Self>>, delta: i32) {
+        if let Some(browser) = Self::active_live_browser(this)
+            && let Some(host) = browser.host()
+        {
+            let next = if delta == 0 {
+                0.0
+            } else {
+                step_zoom_level(host.zoom_level(), delta)
+            };
+            host.set_zoom_level(next);
+            Self::sync_ui_on_ui(this, false);
+        }
     }
 
     fn spawn_background_tab_on_ui(this: &Arc<Mutex<Self>>, tab_id: &str) {
@@ -4234,5 +4333,48 @@ mod devtools_tests {
         // Unknown URL falls back to the first web page, never Rowser UI or DevTools itself.
         assert!(url("https://nowhere.test/", "").unwrap().ends_with("/devtools/page/A"));
         assert_eq!(devtools_frontend_url_for(9, &targets[..2], "x", ""), None);
+    }
+}
+
+#[cfg(test)]
+mod zoom_tests {
+    use super::{ZOOM_PRESETS_PERCENT, step_zoom_level, zoom_level_to_percent, zoom_percent_to_level};
+
+    #[test]
+    fn zoom_presets_round_trip_cleanly() {
+        for &pct in ZOOM_PRESETS_PERCENT {
+            let level = zoom_percent_to_level(pct);
+            assert_eq!(zoom_level_to_percent(level), pct);
+        }
+        assert_eq!(zoom_percent_to_level(100), 0.0);
+        assert_eq!(zoom_level_to_percent(0.0), 100);
+        assert_eq!(zoom_level_to_percent(f64::NAN), 100);
+    }
+
+    #[test]
+    fn zoom_steps_follow_chromium_presets_and_clamp() {
+        let mut level = 0.0;
+        let mut seen_up = vec![zoom_level_to_percent(level)];
+        for _ in 0..12 {
+            level = step_zoom_level(level, 1);
+            seen_up.push(zoom_level_to_percent(level));
+        }
+        assert_eq!(
+            seen_up,
+            vec![100, 110, 125, 150, 175, 200, 250, 300, 400, 500, 500, 500, 500]
+        );
+
+        assert_eq!(step_zoom_level(level, 0), 0.0);
+
+        level = 0.0;
+        let mut seen_down = vec![zoom_level_to_percent(level)];
+        for _ in 0..10 {
+            level = step_zoom_level(level, -1);
+            seen_down.push(zoom_level_to_percent(level));
+        }
+        assert_eq!(
+            seen_down,
+            vec![100, 90, 80, 75, 67, 50, 33, 25, 25, 25, 25]
+        );
     }
 }

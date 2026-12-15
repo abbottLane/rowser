@@ -314,6 +314,36 @@
       text-shadow: var(--lcd-glow);
     }
 
+    .zoom-pill {
+      display: none;
+      align-items: center;
+      height: 20px;
+      padding: 0 6px;
+      border-radius: 3px;
+      border: 1px solid rgba(var(--neon-primary-rgb), 0.34);
+      background: rgba(var(--neon-primary-rgb), 0.12);
+      color: var(--neon-primary);
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      cursor: pointer;
+      flex-shrink: 0;
+      position: relative;
+      z-index: 2;
+      transition: background var(--ease-cyber), border-color var(--ease-cyber), box-shadow var(--ease-cyber);
+    }
+
+    .zoom-pill.visible {
+      display: inline-flex;
+    }
+
+    .zoom-pill:hover {
+      background: rgba(var(--neon-primary-rgb), 0.22);
+      border-color: var(--neon-primary);
+      box-shadow: 0 0 8px rgba(var(--neon-primary-rgb), 0.3);
+    }
+
     /* Active folder cartridge indicator pill */
     .folder-pill {
       height: 28px;
@@ -498,6 +528,7 @@
           spellcheck="false"
           aria-label="Address bar"
         />
+        <button type="button" class="zoom-pill" id="btn-zoom" title="Reset Zoom (Ctrl+0)" aria-label="Reset zoom">100%</button>
         <span class="tuner-status" id="tuner-status"></span>
       </div>
       <div class="perm-banner" id="perm-banner" role="alertdialog" aria-labelledby="perm-text">
@@ -596,7 +627,8 @@
         save_status: "saved",
         skin: "neon-deck",
         auto_pip: true,
-        pip: { tab_id: null }
+        pip: { tab_id: null },
+        active_zoom_percent: 100
       };
 
       let lastSyncedTabId = null;
@@ -612,6 +644,7 @@
       const elIconStop = document.getElementById("icon-stop");
       const elProtoBadge = document.getElementById("proto-badge");
       const elOmniboxInput = document.getElementById("omnibox-input");
+      const elBtnZoom = document.getElementById("btn-zoom");
       const elTunerStatus = document.getElementById("tuner-status");
       const elFolderPill = document.getElementById("folder-pill");
       const elFolderBar = document.getElementById("folder-bar");
@@ -794,6 +827,14 @@
         elTunerStatus.textContent = isLoading ? "SYNCING" : (activeTab ? "LOCKED" : "IDLE");
         elTunerStatus.classList.toggle("active", isLoading || Boolean(activeTab && !isNewTabUrl(activeTab.url)));
 
+        const zoomPct = typeof state.active_zoom_percent === "number" ? state.active_zoom_percent : 100;
+        const zoomed = zoomPct !== 100;
+        elBtnZoom.classList.toggle("visible", zoomed);
+        if (zoomed) {
+          elBtnZoom.textContent = zoomPct + "%";
+          elBtnZoom.title = "Zoom " + zoomPct + "% — click or press Ctrl+0 to reset";
+        }
+
         const tabUrl = activeTab ? (activeTab.url || "") : "";
         const displayUrl = isNewTabUrl(tabUrl) ? "" : tabUrl;
         const tabChanged = state.active_tab_id !== lastSyncedTabId;
@@ -896,6 +937,7 @@
       });
 
       elBtnDevtools.addEventListener("click", () => sendCmd({ type: "open_devtools" }));
+      elBtnZoom.addEventListener("click", () => sendCmd({ type: "zoom_reset" }));
       elPermAllow.addEventListener("click", () => answerPermission(true));
       elPermBlock.addEventListener("click", () => answerPermission(false));
 
@@ -944,7 +986,8 @@
           skin: snapshot.skin || "neon-deck",
           auto_pip: snapshot.auto_pip !== false,
           pip: snapshot.pip || { tab_id: null },
-          permission_prompt: snapshot.permission_prompt || null
+          permission_prompt: snapshot.permission_prompt || null,
+          active_zoom_percent: typeof snapshot.active_zoom_percent === "number" ? snapshot.active_zoom_percent : 100
         };
         render();
       };

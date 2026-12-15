@@ -68,6 +68,10 @@ fn print_help() {
          --devtools          Enable loopback DevTools remote debugging port for F12 (Linux;\n                      macOS opens DevTools in-process without it)\n  \
          -h, --help          Show this help message\n\n\
          KEYBOARD SHORTCUTS:\n  \
+         Ctrl+1              Jump to GitHub PRs pin\n  \
+         Ctrl+2              Jump to Terminal pin\n  \
+         Ctrl++ / Ctrl+-     Zoom in / out active tab\n  \
+         Ctrl+0              Reset active tab zoom\n  \
          Ctrl+T              New tab\n  \
          Ctrl+W              Close active tab\n  \
          Ctrl+Shift+T        Reopen last closed tab\n  \
