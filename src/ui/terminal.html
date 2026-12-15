@@ -11,7 +11,9 @@
     body { margin: 0; height: 100vh; display: flex; flex-direction: column; color: var(--text-primary); background: var(--chassis-bg); font: 12px system-ui, sans-serif; color-scheme: dark; }
     header, footer { display: flex; align-items: center; gap: 12px; padding: 8px 14px; background: var(--chassis-panel); }
     header { border-bottom: 1px solid #273141; }
-    footer { border-top: 1px solid #273141; font-size: 11px; color: #9eaec2; }
+    footer { position: relative; border-top: 1px solid #273141; font-size: 11px; color: #9eaec2; }
+    #linkPreview { position: absolute; inset: 0; padding: 8px 14px; background: var(--chassis-panel); color: var(--lcd-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+    #linkPreview:empty { display: none; }
     code, #cwd { font: 12px ui-monospace, monospace; }
     #cwd, #access { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
     #cwd { flex: 1; }
@@ -43,6 +45,7 @@
   </style>
   <script defer src="xterm.js"></script>
   <script defer src="addon-fit.js"></script>
+  <script defer src="addon-web-links.js"></script>
   <script defer src="terminal.js"></script>
 </head>
 <body>
@@ -87,6 +90,6 @@
     <button id="deny">Decline</button> <button id="allow">Allow once</button>
   </section>
   <main id="screen"></main>
-  <footer><span>Agent commands: &nbsp;<code>rowser status</code> · <code>rowser snapshot</code> · <code>rowser help</code></span><span id="state" role="status"></span></footer>
+  <footer><span>Agent commands: &nbsp;<code>rowser status</code> · <code>rowser snapshot</code> · <code>rowser help</code></span><span id="state" role="status"></span><bdi id="linkPreview" dir="ltr"></bdi></footer>
 </body>
 </html>

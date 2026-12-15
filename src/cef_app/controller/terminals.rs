@@ -470,6 +470,9 @@ enum Command {
     Input {
         data: String,
     },
+    OpenLink {
+        url: String,
+    },
     Ack,
     Discover,
     Invite {
@@ -1357,6 +1360,15 @@ impl BrowserController {
             return;
         }
         let active = ctrl.visible_tab_id.as_deref() == Some(id);
+        // A user's terminal click is independent of agent sharing and remains
+        // available in scrollback after the shell exits. Never navigate the PTY.
+        if let Command::OpenLink { url } = cmd {
+            if active && is_safe_web_url(&url) {
+                drop(ctrl);
+                Self::post_open_popup_as_tab(this, id.to_owned(), url);
+            }
+            return;
+        }
         let folder = tab.folder_id.clone();
         let mut event = None;
         if let Command::Open { cols, rows } = cmd {
