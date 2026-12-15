@@ -67,25 +67,29 @@ fn print_help() {
          --url <URL>         Open URL in a new active tab on launch\n  \
          --devtools          Enable loopback DevTools remote debugging port (otherwise\n                      DevTools opens in-process)\n  \
          -h, --help          Show this help message\n\n\
-         KEYBOARD SHORTCUTS:\n  \
-         Ctrl+1              Jump to GitHub PRs pin\n  \
-         Ctrl+2              Jump to Terminal pin\n  \
-         Ctrl++ / Ctrl+-     Zoom in / out active tab\n  \
-         Ctrl+0              Reset active tab zoom\n  \
-         Ctrl+T              New tab\n  \
-         Ctrl+W              Close active tab\n  \
-         Ctrl+Shift+T        Reopen last closed tab\n  \
-         Ctrl+L              Focus address bar\n  \
-         Ctrl+B              Toggle left sidebar\n  \
-         Ctrl+Shift+F        New folder in sidebar\n  \
-         Ctrl+Shift+P        Toggle Window-in-Window Mini Deck\n  \
-         Ctrl+,              Open Settings (skins, PiP, search engine)\n  \
-         Ctrl+R / F5         Reload active tab\n  \
-         Alt+Left / Right    Back / Forward\n  \
-         Ctrl+Tab            Next tab\n  \
-         Ctrl+Shift+Tab      Previous tab\n  \
-         F12 / Ctrl+Shift+I  Open DevTools"
+         KEYBOARD SHORTCUTS:"
     );
+    for (keys, action) in [
+        ("Ctrl+1", "Jump to GitHub PRs pin"),
+        ("Ctrl+2", "Jump to Terminal pin"),
+        ("Ctrl++ / Ctrl+-", "Zoom in / out active tab"),
+        ("Ctrl+0", "Reset active tab zoom"),
+        ("Ctrl+T", "New tab"),
+        ("Ctrl+W", "Close active tab"),
+        ("Ctrl+Shift+T", "Reopen last closed tab"),
+        ("Ctrl+L", "Focus address bar"),
+        ("Ctrl+B", "Toggle left sidebar"),
+        ("Ctrl+Shift+F", "New folder in sidebar"),
+        ("Ctrl+Shift+P", "Toggle Window-in-Window Mini Deck"),
+        ("Ctrl+,", "Open Settings (skins, PiP, search engine)"),
+        ("Ctrl+R / F5", "Reload active tab"),
+        ("Alt+Left / Alt+Right", "Back / Forward"),
+        ("Ctrl+Tab", "Next tab"),
+        ("Ctrl+Shift+Tab", "Previous tab"),
+        ("F12 / Ctrl+Shift+I", "Open DevTools"),
+    ] {
+        println!("  {:<22}{action}", ui::shortcut_labels(keys));
+    }
 }
 
 fn pick_loopback_devtools_port() -> u16 {

@@ -17,14 +17,53 @@
       brightCyan: color('lcd-text'), brightWhite: foreground
     };
   }
+  // OSC 8 hyperlinks can have arbitrary labels. Preview the actual destination
+  // and use the same click path for those links and plain, possibly wrapped URLs.
+  function webLink(text) {
+    if (!/^https?:\/\//i.test(text) || /[\s\\\x00-\x1f\x7f]/.test(text) || !URL.canParse(text)) return '';
+    const url = new URL(text);
+    return url.username || url.password ? '' : url.href;
+  }
+  const preview = el('linkPreview');
+  const links = {
+    hover(_event, text) { preview.textContent = webLink(text); },
+    leave() { preview.textContent = ''; },
+    activate(event, text) {
+      if (!event.isTrusted || event.button !== 0 || term.hasSelection()) return;
+      const url = webLink(text);
+      if (url) send({type: 'open_link', url});
+    }
+  };
   const term = new Terminal({
+    linkHandler: links,
     fontFamily: fallbackFonts, fontSize: 14,
     cursorBlink: true, scrollback: 10000, macOptionIsMeta: true,
     theme: palette()
   });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
+  term.loadAddon(new WebLinksAddon.WebLinksAddon(links.activate, links));
   term.open(el('screen'));
+  // Mouse-reporting TUIs (e.g. Herdr) would receive the click as well as
+  // opening the link. Claim just the primary link gesture in that mode.
+  let linkPress;
+  el('screen').addEventListener('mousedown', event => {
+    linkPress = null;
+    if (event.button !== 0 || event.shiftKey || event.altKey || !event.isTrusted ||
+        !preview.textContent || term.modes.mouseTrackingMode === 'none') return;
+    event.preventDefault();
+    event.stopPropagation();
+    linkPress = {url: preview.textContent, x: event.clientX, y: event.clientY};
+  }, true);
+  el('screen').addEventListener('mouseup', event => {
+    if (!linkPress || event.button !== 0) return;
+    const {url, x, y} = linkPress;
+    linkPress = null;
+    event.stopPropagation();
+    if (preview.textContent === url && Math.hypot(event.clientX - x, event.clientY - y) < 5) {
+      links.activate(event, url);
+    }
+  }, true);
   let connected = false;
   let lastPage, lastUrl, promptKey, permissions, agentChoice;
   let connecting = false;

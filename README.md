@@ -34,7 +34,7 @@
 
 ### Developer & AI Workflows
 - **Built-In GitHub PRs Dashboard (`rowser://github`, `Ctrl+1`)**: Polls your open PRs and review requests every 60 seconds via your local `gh` CLI (`gh api graphql`) on a background thread — zero OAuth secrets stored by Rowser. Shows CI check rollup state, review decisions, mergeability, diff stats (`+additions / -deletions`), branches, comment counts, and instant filtering by title, repo, branch, or author.
-- **Embedded Terminals (`Ctrl+2`, `+ Terminal`)**: Full interactive login shells powered by offline-bundled `@xterm/xterm` 6.0 + `addon-fit`. Automatically inherits your OS shell (`.zshrc` / Oh My Zsh / aliases), Nerd Font fallbacks, and live Rowser skin colors. Jobs keep running across tab switches and background tab sleep.
+- **Embedded Terminals (`Ctrl+2`, `+ Terminal`)**: Full interactive login shells powered by offline-bundled `@xterm/xterm` 6.0. Hover over a web URL or labeled hyperlink (OSC 8) to preview its destination, then click to open it in a new Rowser tab in the same folder. Automatically inherits your OS shell (`.zshrc` / Oh My Zsh / aliases), Nerd Font fallbacks, and live Rowser skin colors. Jobs keep running across tab switches and background tab sleep.
 - **Agent Browser Control (`+ Pi`, Herdr & `rowser` CLI)**: Scoped, approval-gated browser access lets terminal agents read, snapshot, screenshot (including background tabs), scroll, click, fill, and organize tabs/folders via a local Unix socket. Ships with one-click **`+ Pi`** native tool integration, persistent **Herdr** workspace linking (`Connect agents`), and a standalone `rowser` CLI for any shell-capable agent.
 
 ### Media, Visualizer & Skins
@@ -233,23 +233,23 @@ rowser [--data-dir <PATH>] [--url <URL>] [--devtools] [URL]
 
 ## Keyboard Shortcuts
 
-| Shortcut (Linux / macOS) | Action |
-|---|---|
-| `Ctrl+1` / `Cmd+1` | Jump to permanent **GitHub PRs** pin |
-| `Ctrl+2` / `Cmd+2` | Jump to permanent **Terminal** pin |
-| `Ctrl+T` / `Cmd+T` | New tab (in current folder) |
-| `Ctrl+W` / `Cmd+W` | Close active tab |
-| `Ctrl+Shift+T` / `Cmd+Shift+T` | Reopen last closed tab |
-| `Ctrl+L` / `Cmd+L` | Focus address bar (omnibox) |
-| `Ctrl+B` / `Cmd+B` | Toggle left sidebar |
-| `Ctrl+Shift+F` / `Cmd+Shift+F` | New folder in sidebar |
-| `Ctrl+Shift+P` / `Cmd+Shift+P` | Toggle Window-in-Window PiP Mini Deck |
-| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Zoom in / Zoom out / Reset zoom to 100% |
-| `Ctrl+,` / `Cmd+,` | Open Settings (`rowser://settings`) |
-| `Ctrl+R` / `Cmd+R` / `F5` | Reload active tab |
-| `Alt+Left` / `Alt+Right` | Back / Forward |
-| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / Previous tab |
-| `F12` / `Ctrl+Shift+I` | Open in-process Chromium DevTools |
+| Linux | macOS | Action |
+|---|---|---|
+| `Ctrl+1` | `⌘1` | Jump to permanent **GitHub PRs** pin |
+| `Ctrl+2` | `⌘2` | Jump to permanent **Terminal** pin |
+| `Ctrl+T` | `⌘T` | New tab (in current folder) |
+| `Ctrl+W` | `⌘W` | Close active tab |
+| `Ctrl+Shift+T` | `⇧⌘T` | Reopen last closed tab |
+| `Ctrl+L` | `⌘L` | Focus address bar (omnibox) |
+| `Ctrl+B` | `⌘B` | Toggle left sidebar |
+| `Ctrl+Shift+F` | `⇧⌘F` | New folder in sidebar |
+| `Ctrl+Shift+P` | `⇧⌘P` | Toggle Window-in-Window PiP Mini Deck |
+| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | `⌘+` / `⌘-` / `⌘0` | Zoom in / Zoom out / Reset zoom to 100% |
+| `Ctrl+,` | `⌘,` | Open Settings (`rowser://settings`) |
+| `Ctrl+R` or `F5` | `⌘R` or `F5` | Reload active tab |
+| `Alt+Left` / `Alt+Right` | `⌥←` / `⌥→` | Back / Forward |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | `⌘Tab` / `⇧⌘Tab` (normally intercepted by the macOS app switcher) | Next / Previous tab |
+| `F12` or `Ctrl+Shift+I` | `F12` or `⇧⌘I` | Open in-process Chromium DevTools |
 
 ---
 
@@ -262,7 +262,7 @@ rowser [--data-dir <PATH>] [--url <URL>] [--devtools] [URL]
 - `src/audio.rs` — Pure-Rust Radix-2 FFT spectrum analyzer, zero-crossing oscilloscope, PipeWire/PulseAudio monitor capture, and MPRIS D-Bus Now-Playing metadata reader.
 - `src/wake_lock.rs` — Cross-platform display wake lock (`systemd-inhibit` / macOS power assertion) held during PiP playback.
 - `src/mac.rs` — Native macOS `NSApplication` / `CefAppProtocol` delegate.
-- `src/ui/` — Self-contained HTML/CSS/JS chrome (`skin.css`, `sidebar.html`, `toolbar.html`, `newtab.html`, `github.html`, `terminal.html`, `settings.html`, `pip_bar.html`, plus offline-bundled MIT-licensed `@xterm/xterm` 6.0.0 and `@xterm/addon-fit` 0.11.0).
+- `src/ui/` — Self-contained HTML/CSS/JS chrome (`skin.css`, `sidebar.html`, `toolbar.html`, `newtab.html`, `github.html`, `terminal.html`, `settings.html`, `pip_bar.html`, plus offline-bundled MIT-licensed `@xterm/xterm` 6.0.0, `@xterm/addon-fit` 0.11.0, and `@xterm/addon-web-links` 0.12.0).
 - `integrations/pi/` — Bundled Pi Coding Agent extension (`rowser.ts`).
 
 ---

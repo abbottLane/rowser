@@ -115,13 +115,57 @@ async function testSidebar(page) {
   assert.deepEqual(cards.map(c => c[0]), ['gh', 'shell', 'pin']);
   assert.ok(cards[0][1] === cards[1][1] && cards[1][1] > cards[2][1]);
   const pin = page.locator('[data-tab-id="shell"]');
-  assert.equal(await pin.innerText(), 'Terminal');
+  assert.equal(await pin.innerText(), 'Terminal\nCtrl+2');
   await pin.click();
   assert.deepEqual(await page.evaluate(() => window.sent.at(-1)), {type:'activate_tab',tab_id:'shell'});
   await pin.click({button:'right'});
   assert.equal(await page.locator('[data-ctx="gh-refresh"], [data-ctx="tab-close"]').count(), 0);
   await page.click('[data-ctx="new-pi"]');
   assert.equal(await page.evaluate(() => window.sent.at(-1).pi), true);
+}
+
+async function testTerminalLinks(page) {
+  await page.goto('http://fixture/terminal.html');
+  const {cols, rows} = await page.evaluate(() => window.sent.findLast(m => m.type === 'open' || m.type === 'resize'));
+  const box = await page.locator('.xterm-screen').boundingBox();
+  const point = (col, row) => [box.x + (col + 0.5) * box.width / cols, box.y + (row + 0.5) * box.height / rows];
+  const wrapped = `https://example.org/${'a'.repeat(cols)}?q=1&x=2#part`;
+  const local = 'http://localhost:8080/docs';
+  const label = (url, text) => `\x1b]8;;${url}\x07${text}\x1b]8;;\x07`;
+  const output = [`(${wrapped}).`, label(local, 'Click here'), label('file:///tmp/no.html', 'Not a web link'),
+    'https://user@example.org/', 'Plain text'].join('\r\n');
+  await page.evaluate(output => window.terminalEvent({output}), Buffer.from(output).toString('base64'));
+  await page.waitForFunction(() => window.sent.some(m => m.type === 'ack'));
+  const opened = () => page.evaluate(() => window.sent.filter(m => m.type === 'open_link').map(m => m.url));
+  assert.deepEqual(await opened(), []);
+  await page.mouse.move(...point(3, 1));
+  assert.equal(await page.locator('#linkPreview').textContent(), wrapped);
+  await page.mouse.down();
+  await page.mouse.move(...point(10, 1), {steps: 5});
+  await page.mouse.up();
+  await page.mouse.click(...point(2, 2), {button:'right'});
+  for (const row of [3, 4, 5]) await page.mouse.click(...point(3, row));
+  assert.deepEqual(await opened(), []);
+  await page.mouse.click(...point(3, 1));
+  await page.mouse.move(...point(2, 2));
+  assert.equal(await page.locator('#linkPreview').textContent(), local);
+  await page.mouse.click(...point(2, 2));
+  assert.deepEqual(await opened(), [wrapped, local]);
+
+  // Mouse-tracking programs should get ordinary clicks but not clicks on links.
+  await page.evaluate(output => {
+    window.terminalEvent({scope:'off',ready:true,label:'Off'});
+    window.sent = [];
+    window.terminalEvent({output});
+  }, Buffer.from('\x1b[?1000h\x1b[?1006h').toString('base64'));
+  await page.waitForFunction(() => window.sent.some(m => m.type === 'ack'));
+  await page.mouse.click(...point(3, 1));
+  assert.deepEqual(await opened(), [wrapped]);
+  const inputs = () => page.evaluate(() => window.sent.filter(m => m.type === 'input').length);
+  assert.equal(await inputs(), 0);
+  await page.mouse.click(...point(3, 5));
+  assert.ok(await inputs() > 0);
+  assert.equal(page.url(), 'http://fixture/terminal.html');
 }
 
 async function testTheme(page) {
@@ -157,10 +201,10 @@ async function testTheme(page) {
       if (name === 'sidebar.html') return route.fulfill({contentType:'text/html',
         body:fs.readFileSync('src/ui/sidebar.html','utf8').replace('rowser://ui/skin.css','skin.css')});
       if (['terminal.html','terminal.js','skin.css'].includes(name)) return route.fulfill({path:`src/ui/${name}`});
-      if (['xterm.js','addon-fit.js','xterm.css'].includes(name)) return route.fulfill({path:`src/ui/vendor/${name}`});
+      if (['xterm.js','addon-fit.js','addon-web-links.js','xterm.css'].includes(name)) return route.fulfill({path:`src/ui/vendor/${name}`});
       return route.abort();
     });
-    for (const test of [testPage, testEditor, testSidebar, testTheme]) {
+    for (const test of [testPage, testEditor, testSidebar, testTerminalLinks, testTheme]) {
       await test(page);
       assert.deepEqual(errors, []);
       console.log(`${test.name}: ok`);
