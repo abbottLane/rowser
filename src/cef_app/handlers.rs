@@ -1,7 +1,7 @@
 use cef::*;
 use std::sync::{Arc, Mutex};
 
-use super::assistant::{MSG_ASSISTANT_CONTEXT_RESULT, MSG_ASSISTANT_EXEC_JS_RESULT};
+use super::bridge::MSG_PAGE_CONTEXT_RESULT;
 use super::controller::BrowserController;
 use super::display_share::MSG_PICK_DISPLAY_SOURCE;
 use super::permissions::{MediaKinds, PermissionReply};
@@ -15,7 +15,6 @@ pub enum ChromeRole {
     Sidebar,
     Toolbar,
     PipBar,
-    Assistant,
 }
 
 fn is_safe_http_url(url: &str) -> bool {
@@ -61,7 +60,6 @@ fn expected_chrome_url(role: ChromeRole) -> &'static str {
         ChromeRole::Sidebar => super::controller::SIDEBAR_URL,
         ChromeRole::Toolbar => super::controller::TOOLBAR_URL,
         ChromeRole::PipBar => super::pip::PIP_BAR_URL,
-        ChromeRole::Assistant => super::assistant::ASSISTANT_URL,
     }
 }
 
@@ -81,7 +79,6 @@ fn command_allowed_for_chrome(role: ChromeRole, frame_url: &str, cmd: &UiCommand
                 | UiCommand::EnterPip { .. }
                 | UiCommand::ExitPip { .. }
                 | UiCommand::OpenSettings
-                | UiCommand::ToggleAssistant
                 | UiCommand::CreateTab { .. }
                 | UiCommand::OpenDevtools { .. }
                 | UiCommand::ZoomIn
@@ -133,24 +130,6 @@ fn command_allowed_for_chrome(role: ChromeRole, frame_url: &str, cmd: &UiCommand
                 | UiCommand::SetPipCorner { .. }
                 | UiCommand::PopoutPip
         ),
-        ChromeRole::Assistant => match cmd {
-            UiCommand::CreateTab { url, .. } => {
-                url.as_deref().is_some_and(is_safe_http_url)
-            }
-            UiCommand::RequestState
-            | UiCommand::AssistantReady
-            | UiCommand::AssistantSend { .. }
-            | UiCommand::AssistantStop
-            | UiCommand::AssistantReset
-            | UiCommand::AssistantRunAction { .. }
-            | UiCommand::AssistantOpenGoogleLogin
-            | UiCommand::AssistantSetProvider { .. }
-            | UiCommand::AssistantSetModel { .. }
-            | UiCommand::AssistantSaveKey { .. }
-            | UiCommand::AssistantSignIn { .. }
-            | UiCommand::ToggleAssistant => true,
-            _ => false,
-        },
     }
 }
 
@@ -243,7 +222,6 @@ fn match_global_shortcut(ev: &KeyEvent, terminal_limited: bool) -> Option<Shortc
     const VK_0: i32 = 0x30;
     const VK_1: i32 = 0x31;
     const VK_2: i32 = 0x32;
-    const VK_A: i32 = 0x41;
     const VK_B: i32 = 0x42;
     const VK_F: i32 = 0x46;
     const VK_I: i32 = 0x49;
@@ -299,9 +277,6 @@ fn match_global_shortcut(ev: &KeyEvent, terminal_limited: bool) -> Option<Shortc
     }
     if ctrl && !alt && !shift && key == VK_B {
         return Some(ShortcutAction::Command(UiCommand::ToggleSidebar));
-    }
-    if ctrl && !alt && shift && key == VK_A {
-        return Some(ShortcutAction::Command(UiCommand::ToggleAssistant));
     }
     if ctrl && !alt && shift && key == VK_F {
         return Some(ShortcutAction::FocusNewFolder);
@@ -597,38 +572,18 @@ wrap_client! {
                     }
                     return 1;
                 }
-                if name == MSG_ASSISTANT_CONTEXT_RESULT {
+                if name == MSG_PAGE_CONTEXT_RESULT {
                     if let Some(args) = msg.argument_list()
                         && args.size() >= 2
                     {
                         let turn_id = CefString::from(&args.string(0)).to_string();
                         let json = CefString::from(&args.string(1)).to_string();
-                        if turn_id.starts_with("terminal:") {
-                            if let Some(f) = frame.as_deref().filter(|f| f.is_main() != 0) {
-                                BrowserController::terminal_context(&self.controller, &self.tab_id,
-                                    &CefString::from(&f.url()).to_string(), &turn_id, &json);
-                            }
-                            return 1;
+                        if turn_id.starts_with("terminal:")
+                            && let Some(f) = frame.as_deref().filter(|f| f.is_main() != 0)
+                        {
+                            BrowserController::terminal_context(&self.controller, &self.tab_id,
+                                &CefString::from(&f.url()).to_string(), &turn_id, &json);
                         }
-                        BrowserController::post_assistant_context_result(
-                            &self.controller,
-                            turn_id,
-                            json,
-                        );
-                    }
-                    return 1;
-                }
-                if name == MSG_ASSISTANT_EXEC_JS_RESULT {
-                    if let Some(args) = msg.argument_list()
-                        && args.size() >= 2
-                    {
-                        let action_id = CefString::from(&args.string(0)).to_string();
-                        let json = CefString::from(&args.string(1)).to_string();
-                        BrowserController::post_assistant_exec_js_result(
-                            &self.controller,
-                            action_id,
-                            json,
-                        );
                     }
                     return 1;
                 }
@@ -674,6 +629,36 @@ wrap_display_handler! {
     }
 
     impl DisplayHandler {
+        fn on_console_message(
+            &self,
+            _browser: Option<&mut Browser>,
+            level: LogSeverity,
+            message: Option<&CefString>,
+            source: Option<&CefString>,
+            line: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int {
+            let level = match level {
+                l if l == LogSeverity::ERROR => "error",
+                l if l == LogSeverity::WARNING => "warning",
+                l if l == LogSeverity::INFO => "info",
+                l if l == LogSeverity::VERBOSE => "verbose",
+                l if l == LogSeverity::FATAL => "fatal",
+                _ => "log",
+            };
+            let message = message.map(|m| m.to_string()).unwrap_or_default();
+            if !message.is_empty() {
+                BrowserController::on_console_message(
+                    &self.controller,
+                    &self.tab_id,
+                    level,
+                    message,
+                    source.map(|s| s.to_string()),
+                    line,
+                );
+            }
+            0
+        }
+
         fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
             let title = title.map(|t| t.to_string()).unwrap_or_default();
             if !title.is_empty() {
@@ -1386,15 +1371,6 @@ mod shortcut_tests {
             &UiCommand::CreateTerminal {
                 folder_id: None,
                 pi: false,
-            }
-        ));
-        assert!(!command_allowed_for_chrome(
-            ChromeRole::Assistant,
-            super::super::assistant::ASSISTANT_URL,
-            &UiCommand::CreateTab {
-                url: Some("file:///etc/passwd".into()),
-                folder_id: None,
-                activate: Some(true),
             }
         ));
 

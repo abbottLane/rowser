@@ -5,7 +5,6 @@ pub const NEWTAB_HTML: &str = include_str!("newtab.html");
 pub const PIP_BAR_HTML: &str = include_str!("pip_bar.html");
 pub const SETTINGS_HTML: &str = include_str!("settings.html");
 pub const GITHUB_HTML: &str = include_str!("github.html");
-pub const ASSISTANT_HTML: &str = include_str!("assistant.html");
 
 pub const APP_ICON_64_PNG: &[u8] = include_bytes!("../../assets/icon-64.png");
 pub const APP_ICON_128_PNG: &[u8] = include_bytes!("../../assets/icon-128.png");
@@ -44,12 +43,6 @@ pub fn resolve_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
         "/pip_bar.html" | "pip_bar.html" | "/ui/pip_bar.html" | "ui/pip_bar.html" => {
             Some(("text/html", PIP_BAR_HTML.as_bytes()))
         }
-        "/assistant"
-        | "assistant"
-        | "/assistant.html"
-        | "assistant.html"
-        | "/ui/assistant.html"
-        | "ui/assistant.html" => Some(("text/html", ASSISTANT_HTML.as_bytes())),
         "/settings"
         | "settings"
         | "/settings.html"

@@ -9,7 +9,8 @@ use super::{
     DEFAULT_FOLDER_COLOR, DEFAULT_PIP_CORNER, DEFAULT_PIP_SIZE, DEFAULT_SEARCH_ENGINE_TEMPLATE,
     DEFAULT_SIDEBAR_WIDTH, DEFAULT_SKIN, Folder, GITHUB_TAB_ID, GITHUB_URL, MAX_SIDEBAR_WIDTH,
     MIN_SIDEBAR_WIDTH, NEWTAB_URL, PipState, SCHEMA_VERSION, SETTINGS_URL, SUPPORTED_PIP_CORNERS,
-    SUPPORTED_PIP_SIZES, SUPPORTED_SKINS, Tab, TabRuntimeInfo, WorkspaceSnapshot, WorkspaceState,
+    SUPPORTED_PIP_SIZES, SUPPORTED_SKINS, Tab, TabRuntimeInfo, WorkspaceLayout, WorkspaceSnapshot,
+    WorkspaceState,
 };
 
 /// Maximum number of recently closed tabs retained for reopen (`Ctrl+Shift+T`).
@@ -245,6 +246,7 @@ impl WorkspaceStore {
                 custom_title: None,
                 permanent: true,
                 terminal_cwd: None,
+                note: None,
             },
         );
         self.normalize_tab_container_orders(&None);
@@ -326,6 +328,7 @@ impl WorkspaceStore {
             custom_title: None,
             permanent: false,
             terminal_cwd: None,
+            note: None,
         };
         self.state.tabs.push(tab);
         self.normalize_tab_container_orders(&valid_folder_id);
@@ -441,6 +444,7 @@ impl WorkspaceStore {
             custom_title: original.custom_title,
             terminal_cwd: original.terminal_cwd,
             permanent: false,
+            note: None,
         };
         self.state.tabs.push(duplicate);
         self.move_tab(&new_id, container, Some(orig_pos + 1));
@@ -573,6 +577,148 @@ impl WorkspaceStore {
         }
         tab.custom_title = next;
         true
+    }
+
+    /// Set or clear a tab's annotation. `None` clears. Bounded to 4000 chars.
+    pub fn set_tab_note(&mut self, tab_id: &str, note: Option<String>) -> Option<Option<String>> {
+        let tab = self.state.tabs.iter_mut().find(|t| t.id == tab_id)?;
+        let next = note.map(|n| n.trim().chars().take(4000).collect::<String>());
+        let next = next.filter(|n| !n.is_empty());
+        if tab.note == next {
+            return Some(tab.note.clone());
+        }
+        tab.note = next.clone();
+        Some(next)
+    }
+
+    fn find_layout(&self, name: &str) -> Option<&WorkspaceLayout> {
+        let name = name.trim();
+        self.state
+            .layouts
+            .iter()
+            .find(|l| l.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Saved layouts, newest first, as (name, created_at, folder count, tab count).
+    pub fn list_layouts(&self) -> Vec<(String, u64, usize, usize)> {
+        let mut out: Vec<_> = self
+            .state
+            .layouts
+            .iter()
+            .map(|l| (l.name.clone(), l.created_at, l.folders.len(), l.tabs.len()))
+            .collect();
+        out.sort_by(|a, b| b.1.cmp(&a.1));
+        out
+    }
+
+    /// Save (or replace) a named snapshot of the current folder + web-tab layout.
+    /// Terminal and permanent tabs are never captured. Returns the saved name.
+    pub fn save_layout(&mut self, name: &str) -> Option<String> {
+        let name = name.trim().chars().take(80).collect::<String>();
+        if name.is_empty() {
+            return None;
+        }
+        self.state.layouts.retain(|l| !l.name.eq_ignore_ascii_case(&name));
+        let tabs: Vec<Tab> = self
+            .state
+            .tabs
+            .iter()
+            .filter(|t| !t.is_permanent() && t.terminal_cwd.is_none() && t.url != NEWTAB_URL)
+            .cloned()
+            .collect();
+        let created_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        self.state.layouts.push(WorkspaceLayout {
+            name: name.clone(),
+            created_at,
+            folders: self.state.folders.clone(),
+            tabs,
+        });
+        Some(name)
+    }
+
+    pub fn delete_layout(&mut self, name: &str) -> bool {
+        let name = name.trim();
+        let before = self.state.layouts.len();
+        self.state
+            .layouts
+            .retain(|l| !l.name.eq_ignore_ascii_case(name));
+        self.state.layouts.len() != before
+    }
+
+    /// Markdown export of a saved layout, grouped by folder.
+    pub fn layout_markdown(&self, name: &str) -> Option<String> {
+        let layout = self.find_layout(name)?;
+        let mut md = format!("# Rowser layout: {}\n\n", layout.name);
+        let mut emitted: Vec<&str> = Vec::new();
+        for folder in &layout.folders {
+            let folder_tabs: Vec<&Tab> = layout
+                .tabs
+                .iter()
+                .filter(|t| t.folder_id.as_deref() == Some(folder.id.as_str()))
+                .collect();
+            if folder_tabs.is_empty() {
+                continue;
+            }
+            md.push_str(&format!("## {}\n\n", folder.name));
+            emitted.push(folder.id.as_str());
+            for t in &folder_tabs {
+                md.push_str(&format!("- [{}]({})\n", t.display_title(), t.url));
+            }
+            md.push('\n');
+        }
+        let unfiled: Vec<&Tab> = layout
+            .tabs
+            .iter()
+            .filter(|t| !t.folder_id.as_ref().is_some_and(|fid| emitted.contains(&fid.as_str())))
+            .collect();
+        if !unfiled.is_empty() {
+            md.push_str("## Unfiled\n\n");
+            for t in &unfiled {
+                md.push_str(&format!("- [{}]({})\n", t.display_title(), t.url));
+            }
+        }
+        Some(md)
+    }
+
+    /// Replace the current folders + web tabs with a saved layout, preserving live
+    /// terminal/permanent tabs (re-homed to unfiled if their folder is gone).
+    /// Returns the restored web-tab ids (to keep live) and the new active tab id.
+    pub fn restore_layout(&mut self, name: &str) -> Option<(Vec<String>, Option<String>)> {
+        let layout = self.find_layout(name)?.clone();
+        let preserved: Vec<Tab> = self
+            .state
+            .tabs
+            .iter()
+            .filter(|t| t.is_permanent() || t.terminal_cwd.is_some())
+            .cloned()
+            .collect();
+        let folder_ids: HashSet<String> = layout.folders.iter().map(|f| f.id.clone()).collect();
+        let preserved: Vec<Tab> = preserved
+            .into_iter()
+            .map(|mut t| {
+                let ok = t
+                    .folder_id
+                    .as_ref()
+                    .is_some_and(|fid| folder_ids.contains(fid));
+                if !ok {
+                    t.folder_id = None;
+                }
+                t
+            })
+            .collect();
+        let restored_ids: Vec<String> = layout.tabs.iter().map(|t| t.id.clone()).collect();
+        self.state.folders = layout.folders;
+        let mut tabs = layout.tabs;
+        tabs.extend(preserved);
+        self.state.tabs = tabs;
+        self.normalize_tab_container_orders(&None);
+        if !restored_ids.contains(&self.state.active_tab_id.clone().unwrap_or_default()) {
+            self.state.active_tab_id = self.state.tabs.first().map(|t| t.id.clone());
+        }
+        Some((restored_ids, self.state.active_tab_id.clone()))
     }
 
     /// Updates a tab's favicon URL.
@@ -906,33 +1052,6 @@ impl WorkspaceStore {
             return false;
         }
         self.state.search_engine_template = trimmed.to_string();
-        true
-    }
-
-    /// Sets the assistant engine; returns false if unchanged.
-    pub fn set_assistant_provider(&mut self, provider: &str) -> bool {
-        if self.state.assistant_provider == provider {
-            return false;
-        }
-        self.state.assistant_provider = provider.to_string();
-        true
-    }
-
-    /// Sets (or with "", clears) an assistant engine's model; returns false if unchanged.
-    pub fn set_assistant_model(&mut self, provider: &str, model: &str) -> bool {
-        let model = model.trim();
-        if model.len() > 200 || model.chars().any(char::is_control) {
-            return false;
-        }
-        let current = self.state.assistant_models.get(provider).map(String::as_str).unwrap_or("");
-        if current == model {
-            return false;
-        }
-        if model.is_empty() {
-            self.state.assistant_models.remove(provider);
-        } else {
-            self.state.assistant_models.insert(provider.to_string(), model.to_string());
-        }
         true
     }
 
@@ -1718,6 +1837,92 @@ mod tests {
     }
 
     #[test]
+    fn tab_notes_are_trimmed_bounded_and_cleared() {
+        let mut store = WorkspaceStore::new_default();
+        let tab = store.create_tab(Some("https://example.com".into()), None, true);
+        // Unset by default.
+        assert_eq!(store.tab(&tab.id).unwrap().note, None);
+
+        // Set and trimmed.
+        assert_eq!(
+            store.set_tab_note(&tab.id, Some("  review  ".into())),
+            Some(Some("review".into()))
+        );
+        assert_eq!(store.tab(&tab.id).unwrap().note.as_deref(), Some("review"));
+
+        // Overwrite.
+        store.set_tab_note(&tab.id, Some("next".into()));
+        assert_eq!(store.tab(&tab.id).unwrap().note.as_deref(), Some("next"));
+
+        // Bounded to 4000 characters.
+        store.set_tab_note(&tab.id, Some("x".repeat(5000)));
+        assert_eq!(store.tab(&tab.id).unwrap().note.as_deref().unwrap().chars().count(), 4000);
+
+        // Whitespace-only clears, and explicit None clears.
+        store.set_tab_note(&tab.id, Some("   ".into()));
+        assert_eq!(store.tab(&tab.id).unwrap().note, None);
+        store.set_tab_note(&tab.id, Some("keep".into()));
+        assert_eq!(store.set_tab_note(&tab.id, None), Some(None));
+        assert_eq!(store.tab(&tab.id).unwrap().note, None);
+
+        // Missing tab is a no-op.
+        assert_eq!(store.set_tab_note("missing", Some("x".into())), None);
+    }
+
+    #[test]
+    fn workspace_layouts_save_list_export_restore_delete() {
+        let mut store = WorkspaceStore::new_default();
+        // A permanent tab that must survive a restore (never captured in a layout).
+        store.ensure_permanent_github_tab();
+        let folder = store.create_folder("Study".to_string(), None, None);
+        let a = store.create_tab(Some("https://a.example".into()), Some(folder.id.clone()), true);
+        let b = store.create_tab(Some("https://b.example".into()), Some(folder.id.clone()), false);
+
+        // Save trims the name; empty names are rejected.
+        assert_eq!(
+            store.save_layout("  study session  "),
+            Some("study session".to_string())
+        );
+        assert_eq!(store.save_layout("   "), None);
+
+        let layouts = store.list_layouts();
+        assert_eq!(layouts.len(), 1);
+        assert_eq!(layouts[0].0, "study session");
+
+        // Markdown groups tabs under their folder; lookup is case-insensitive.
+        let md = store.layout_markdown("study session").unwrap();
+        assert!(md.contains("# Rowser layout: study session"));
+        assert!(md.contains("## Study"));
+        assert!(md.contains("https://a.example"));
+        assert!(md.contains("https://b.example"));
+        assert!(store.layout_markdown("STUDY SESSION").is_some());
+        assert!(store.layout_markdown("nope").is_none());
+
+        // Mutate the workspace, then restore the saved layout.
+        let extra = store.create_tab(Some("https://extra.example".into()), None, true);
+        store.create_folder("Temp".to_string(), None, None);
+        assert!(store.state.tabs.iter().any(|t| t.id == extra.id));
+
+        let (restored_ids, _active) = store.restore_layout("study session").unwrap();
+        assert!(restored_ids.contains(&a.id));
+        assert!(restored_ids.contains(&b.id));
+        assert!(!store.state.tabs.iter().any(|t| t.id == extra.id));
+        assert!(!store.state.folders.iter().any(|f| f.name == "Temp"));
+        assert!(store.state.folders.iter().any(|f| f.name == "Study"));
+        assert!(store.state.tabs.iter().any(|t| t.id == a.id));
+        // The permanent tab survived even though it was never in the layout.
+        assert!(store.state.tabs.iter().any(|t| t.is_permanent()));
+
+        // Restoring a missing layout is a no-op.
+        assert!(store.restore_layout("nope").is_none());
+
+        // Delete is idempotent-detecting.
+        assert!(store.delete_layout("study session"));
+        assert!(!store.delete_layout("study session"));
+        assert!(store.list_layouts().is_empty());
+    }
+
+    #[test]
     fn custom_tab_title_round_trips_and_is_optional_in_json() {
         let legacy = r#"{"id":"t1","title":"Example","url":"https://example.com"}"#;
         let tab: Tab = serde_json::from_str(legacy).unwrap();
@@ -1774,6 +1979,7 @@ mod tests {
                 terminal_cwd: None,
                 custom_title: None,
                 permanent: false,
+                note: None,
             }],
             active_tab_id: Some("missing_tab".into()),
             sidebar_collapsed: false,

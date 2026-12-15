@@ -127,6 +127,9 @@ pub struct Tab {
     /// Only built-in or explicitly created terminals have this marker. A URL cannot create a shell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_cwd: Option<String>,
+    /// Optional user/agent annotation attached to the tab. Persists with the workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 fn is_false(v: &bool) -> bool {
@@ -145,6 +148,16 @@ impl Tab {
             || self.id == GITHUB_TAB_ID
             || self.url.trim().to_ascii_lowercase().starts_with(GITHUB_URL)
     }
+}
+
+/// A named, restorable copy of the folder + web-tab layout. Terminal and
+/// permanent tabs are never captured; restoring re-opens the saved web tabs.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkspaceLayout {
+    pub name: String,
+    pub created_at: u64,
+    pub folders: Vec<Folder>,
+    pub tabs: Vec<Tab>,
 }
 
 /// Persisted workspace state written to `workspace.json`.
@@ -170,15 +183,12 @@ pub struct WorkspaceState {
     pub pip_corner: String,
     #[serde(default = "default_pip_size")]
     pub pip_size: String,
-    /// Assistant panel engine (`gemini`, `claude`, `codex`, `anthropic`, `openai`, `openrouter`).
-    #[serde(default = "default_assistant_provider")]
-    pub assistant_provider: String,
-    /// Model per assistant engine; missing/empty = the engine's default.
-    #[serde(default)]
-    pub assistant_models: std::collections::BTreeMap<String, String>,
     /// Skip per-action "Allow once" confirmation banners for embedded terminal/Herdr agents.
     #[serde(default)]
     pub agent_auto_approve: bool,
+    /// Named, restorable folder + web-tab layouts saved by the user or an agent.
+    #[serde(default)]
+    pub layouts: Vec<WorkspaceLayout>,
 }
 
 impl Default for WorkspaceState {
@@ -195,15 +205,10 @@ impl Default for WorkspaceState {
             auto_pip: true,
             pip_corner: DEFAULT_PIP_CORNER.to_string(),
             pip_size: DEFAULT_PIP_SIZE.to_string(),
-            assistant_provider: default_assistant_provider(),
-            assistant_models: Default::default(),
             agent_auto_approve: false,
+            layouts: Vec::new(),
         }
     }
-}
-
-fn default_assistant_provider() -> String {
-    "gemini".to_string()
 }
 
 /// Ephemeral Window-in-Window (PiP Mini Deck) state synced to the UI chrome.
@@ -427,40 +432,5 @@ pub enum UiCommand {
     GithubRefresh,
     SetSearchEngine {
         template: String,
-    },
-    ToggleAssistant,
-    AssistantReady,
-    AssistantSend {
-        prompt: String,
-        #[serde(default)]
-        include_dom: bool,
-        #[serde(default)]
-        include_screenshot: bool,
-        #[serde(default)]
-        auto_act: bool,
-    },
-    AssistantStop,
-    AssistantReset,
-    AssistantRunAction {
-        action_id: u64,
-        action_json: String,
-    },
-    AssistantOpenGoogleLogin,
-    /// Switch the assistant engine (starts a new conversation).
-    AssistantSetProvider {
-        provider: String,
-    },
-    AssistantSetModel {
-        provider: String,
-        model: String,
-    },
-    /// Save an API key for an API-key engine (empty key = remove).
-    AssistantSaveKey {
-        provider: String,
-        key: String,
-    },
-    /// Run the engine's account sign-in (Claude Code / Codex login, Google for Gemini).
-    AssistantSignIn {
-        provider: String,
     },
 }
