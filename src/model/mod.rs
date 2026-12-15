@@ -120,7 +120,7 @@ pub struct Tab {
     /// Permanent built-in app tab (cannot be closed, unpinned, or moved into folders).
     #[serde(default, skip_serializing_if = "is_false")]
     pub permanent: bool,
-    /// Only sidebar-created terminals have this marker. A URL cannot create a shell.
+    /// Only built-in or explicitly created terminals have this marker. A URL cannot create a shell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_cwd: Option<String>,
 }
@@ -276,7 +276,11 @@ pub struct WorkspaceSnapshot {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UiCommand {
     RequestState,
-    CreateTerminal { folder_id: Option<String> },
+    CreateTerminal {
+        folder_id: Option<String>,
+        #[serde(default)]
+        pi: bool,
+    },
     CreateTab {
         #[serde(default)]
         url: Option<String>,

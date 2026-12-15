@@ -32,7 +32,7 @@ pub fn resolve_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
         "/terminal/xterm.css" => Some(("text/css", include_bytes!("vendor/xterm.css"))),
         "/logo.png" | "logo.png" | "/ui/logo.png" | "ui/logo.png" | "/favicon.ico"
         | "favicon.ico" => Some(("image/png", APP_ICON_128_PNG)),
-        "/skin.css" | "skin.css" | "/ui/skin.css" | "ui/skin.css" => {
+        "/terminal/skin.css" | "/skin.css" | "skin.css" | "/ui/skin.css" | "ui/skin.css" => {
             Some(("text/css", SKIN_CSS.as_bytes()))
         }
         "/sidebar.html" | "sidebar.html" | "/ui/sidebar.html" | "ui/sidebar.html" => {

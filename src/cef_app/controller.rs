@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use super::assistant::{
     self, ActionPayload, ActiveAgyRun, AssistantEvent, MSG_ASSISTANT_EXEC_JS,
-    MSG_ASSISTANT_EXTRACT_CONTEXT, ScreenshotObserver,
+    MSG_ASSISTANT_EXTRACT_CONTEXT,
 };
 use super::assistant_providers::{self, ChatMessage, KeyStore, Provider};
 use super::handlers::{ChromeRole, ChromeUiClient, WebTabClient};
@@ -161,10 +161,12 @@ impl BrowserController {
     ) -> Arc<Mutex<Self>> {
         let mut store = persistence.load();
         store.ensure_permanent_github_tab();
+        store.ensure_permanent_terminal_tab();
         let sidebar_width = store.state.sidebar_width;
         let sidebar_collapsed = store.state.sidebar_collapsed;
         let data_dir = persistence.data_dir().to_path_buf();
         let persist_worker = AsyncPersistenceWorker::spawn(persistence);
+        let terminals = terminals::Terminals::new(data_dir.join("terminal-links"));
         let assistant = AssistantRuntime { keys: KeyStore::new(data_dir), ..Default::default() };
 
         Arc::new(Mutex::new(Self {
@@ -199,7 +201,7 @@ impl BrowserController {
             devtools_port,
             audio: AudioVisualizerEngine::start(),
             github: None,
-            terminals: Default::default(),
+            terminals,
             last_audio_active: false,
             last_audio_meta: (String::new(), String::new()),
             media_permissions: MediaPermissions::default(),
@@ -838,7 +840,7 @@ impl BrowserController {
             let mut ctrl = this.lock().expect("controller lock poisoned");
             if ctrl.store.tab(tab_id).is_some_and(|t| t.terminal_cwd.is_some()) { return; }
             if ctrl.visible_tab_id.as_deref() == Some(tab_id) && terminals::is_web(&url) {
-                ctrl.terminals.last_web = Some(tab_id.into());
+                ctrl.terminals.viewed(tab_id);
             }
             let changed = ctrl.store.update_tab_url(tab_id, url);
             if changed {
@@ -1055,12 +1057,16 @@ impl BrowserController {
                 Self::sync_github_on_ui(this);
             }
 
-            UiCommand::CreateTerminal { folder_id } => {
+            UiCommand::CreateTerminal { folder_id, pi } => {
                 let id = {
                     let mut ctrl = this.lock().unwrap();
                     let cwd = ctrl.store.active_tab().and_then(|t| t.terminal_cwd.clone())
                         .or_else(|| std::env::var("HOME").ok()).unwrap_or_else(|| "/".into());
                     let id = ctrl.store.create_terminal(folder_id, cwd);
+                    if pi {
+                        ctrl.terminals.launch_pi.insert(id.clone());
+                        ctrl.store.rename_tab(&id, "Pi");
+                    }
                     ctrl.schedule_persist_locked();
                     id
                 };
@@ -2575,14 +2581,12 @@ impl BrowserController {
         {
             host.was_hidden(1);
         }
+        // Attach only after registering: CEF may synchronously call on_after_created.
         let mut view = View::from(&bv);
-        content_panel.add_child_view(Some(&mut view));
-        content_panel.layout();
-
         let mut ctrl = this.lock().expect("controller lock poisoned");
         ctrl.live_tabs.entry(tab_id.to_string()).or_insert(LiveTab {
+            browser: bv.browser(),
             browser_view: bv,
-            browser: None,
             runtime: TabRuntimeInfo {
                 loaded: true,
                 is_loading: true,
@@ -2590,6 +2594,9 @@ impl BrowserController {
                 can_go_forward: false,
             },
         });
+        drop(ctrl);
+        content_panel.add_child_view(Some(&mut view));
+        content_panel.layout();
     }
 
     /// O(1) tab switch with automatic Window-in-Window probing for playing video tabs!
@@ -2652,7 +2659,7 @@ impl BrowserController {
                 .live_tabs
                 .get(tab_id)
                 .map(|lt| (lt.browser_view.clone(), lt.browser.clone()));
-            if terminals::is_web(&tab_url) { ctrl.terminals.last_web = Some(tab_id.to_string()); }
+            if terminals::is_web(&tab_url) { ctrl.terminals.viewed(tab_id); }
             ctrl.visible_tab_id = Some(tab_id.to_string());
 
             (
@@ -2791,6 +2798,7 @@ impl BrowserController {
             let mut out = Vec::with_capacity(tab_ids.len());
             for id in tab_ids {
                 ctrl.terminals.sessions.remove(id);
+                ctrl.terminals.launch_pi.remove(id);
                 if ctrl.visible_tab_id.as_deref() == Some(id.as_str()) {
                     ctrl.visible_tab_id = None;
                 }
@@ -3057,29 +3065,18 @@ impl BrowserController {
                     frame.send_process_message(ProcessId::RENDERER, Some(&mut msg));
                 }
             }
-            if need_shot
-                && let Some(host) = browser.host()
-            {
-                let msg_id = (turn_id & 0x7FFF_FFFF) as i32;
+            if need_shot {
                 let this_cb = this.clone();
-                let cb = Arc::new(Mutex::new(Some(Box::new(move |path: Option<std::path::PathBuf>| {
+                let cb = Box::new(move |data: Option<String>| {
+                    let path = data.and_then(|s| assistant::decode_base64(&s))
+                        .and_then(|png| std::fs::write(&shot_path, png).ok().map(|_| shot_path));
                     let mut task = AssistantScreenshotResultTask::new(this_cb, turn_id, path);
                     post_task(ThreadId::UI, Some(&mut task));
-                }) as Box<dyn FnOnce(Option<std::path::PathBuf>) + Send>)));
-                let mut observer = ScreenshotObserver::new(msg_id, shot_path, cb);
-                if let Some(reg) = host.add_dev_tools_message_observer(Some(&mut observer)) {
+                });
+                if let Some(reg) = assistant::capture_viewport(&browser, cb) {
                     let mut ctrl = this.lock().expect("controller lock poisoned");
                     ctrl.assistant.screenshot_regs.insert(turn_id, reg);
-                }
-                let method = CefString::from("Page.captureScreenshot");
-                let mut params = dictionary_value_create();
-                if let Some(p) = params.as_mut() {
-                    let k = CefString::from("format");
-                    let v = CefString::from("png");
-                    p.set_string(Some(&k), Some(&v));
-                }
-                let ok = host.execute_dev_tools_method(msg_id, Some(&method), params.as_mut());
-                if ok == 0 {
+                } else {
                     Self::on_assistant_screenshot_ready_on_ui(this, turn_id, None);
                 }
             }
@@ -3646,6 +3643,10 @@ impl BrowserController {
 }
 
 fn send_renderer_signal(browser: &Browser, msg_name: &str, arg0: Option<&str>) {
+    send_renderer_request(browser, msg_name, arg0, None);
+}
+
+fn send_renderer_request(browser: &Browser, msg_name: &str, arg0: Option<&str>, payload: Option<&str>) {
     let Some(frame) = browser.main_frame() else {
         return;
     };
@@ -3658,6 +3659,9 @@ fn send_renderer_signal(browser: &Browser, msg_name: &str, arg0: Option<&str>) {
     {
         let s = CefString::from(val);
         args.set_string(0, Some(&s));
+        if let Some(data) = payload {
+            args.set_string(1, Some(&CefString::from(data)));
+        }
     }
     frame.send_process_message(ProcessId::RENDERER, Some(&mut msg));
 }

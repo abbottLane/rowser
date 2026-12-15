@@ -1,12 +1,10 @@
-//! Import only display settings. The shell owns prompt configuration; never
-//! evaluate rc files or run a command from a terminal profile here.
+//! Import typography and cursor shape only. Rowser owns the terminal palette.
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 
-/// Resolve themes, overrides and included config files using Ghostty itself.
-/// Never block terminal startup or the CEF thread on the external helper.
+/// Resolve includes with Ghostty, off the CEF thread. Never evaluate rc files.
 pub fn load() -> Receiver<Value> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -17,9 +15,8 @@ pub fn load() -> Receiver<Value> {
                 .stderr(Stdio::null())
                 .output()
             && result.status.success()
-            && let Some(options) = parse(&String::from_utf8_lossy(&result.stdout))
         {
-            let _ = tx.send(options);
+            let _ = tx.send(parse(&String::from_utf8_lossy(&result.stdout)));
         }
     });
     rx
@@ -56,53 +53,14 @@ fn ghostty_binary() -> Option<PathBuf> {
     paths.into_iter().find(|p| p.is_file())
 }
 
-const ANSI: [&str; 16] = [
-    "black",
-    "red",
-    "green",
-    "yellow",
-    "blue",
-    "magenta",
-    "cyan",
-    "white",
-    "brightBlack",
-    "brightRed",
-    "brightGreen",
-    "brightYellow",
-    "brightBlue",
-    "brightMagenta",
-    "brightCyan",
-    "brightWhite",
-];
-
-fn color(s: &str) -> Option<Value> {
-    let hex = s.trim().strip_prefix('#')?;
-    (hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then(|| json!(s.trim()))
-}
-
-fn parse(config: &str) -> Option<Value> {
-    let mut theme = json!({});
-    let mut options = json!({"drawBoldTextInBrightColors":false});
-    let mut extended = vec![Value::Null; 240];
+fn parse(config: &str) -> Value {
+    let mut options = json!({});
     for line in config.lines() {
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
         let value = value.trim();
         match key.trim() {
-            "palette" => {
-                let Some((index, c)) = value.split_once('=') else {
-                    continue;
-                };
-                let (Ok(i), Some(c)) = (index.trim().parse::<u8>(), color(c)) else {
-                    continue;
-                };
-                if i < 16 {
-                    theme[ANSI[i as usize]] = c;
-                } else {
-                    extended[i as usize - 16] = c;
-                }
-            }
             "font-family" if !value.is_empty() && options.get("fontFamily").is_none() => {
                 options["fontFamily"] = json!(value.trim_matches('"'));
             }
@@ -113,47 +71,16 @@ fn parse(config: &str) -> Option<Value> {
                     options["fontSize"] = json!(size);
                 }
             }
-            "bold-color" => {
-                options["drawBoldTextInBrightColors"] =
-                    json!(value == "bright" || color(value).is_some())
+            "cursor-style" if matches!(value, "bar" | "underline" | "block") => {
+                options["cursorStyle"] = json!(value);
             }
-            "cursor-style" => match value {
-                "bar" => options["cursorStyle"] = json!("bar"),
-                "underline" => options["cursorStyle"] = json!("underline"),
-                "block" => options["cursorStyle"] = json!("block"),
-                _ => (),
-            },
             "cursor-style-blink" if matches!(value, "true" | "false") => {
-                options["cursorBlink"] = json!(value == "true")
+                options["cursorBlink"] = json!(value == "true");
             }
-            key => {
-                let name = match key {
-                    "foreground" | "background" => key,
-                    "cursor-color" => "cursor",
-                    "cursor-text" => "cursorAccent",
-                    "selection-foreground" => "selectionForeground",
-                    "selection-background" => "selectionBackground",
-                    _ => continue,
-                };
-                if let Some(c) = color(value) {
-                    theme[name] = c;
-                }
-            }
+            _ => (),
         }
     }
-    let fg = theme.get("foreground")?.clone();
-    let bg = theme.get("background")?.clone();
-    if extended.iter().all(Value::is_string) {
-        theme["extendedAnsi"] = Value::Array(extended);
-    }
-    // Unset selection colors in Ghostty invert the foreground and background.
-    let colors = theme.as_object_mut()?;
-    colors.entry("cursor").or_insert(fg.clone());
-    colors.entry("cursorAccent").or_insert(bg.clone());
-    colors.entry("selectionBackground").or_insert(fg);
-    colors.entry("selectionForeground").or_insert(bg);
-    options["theme"] = theme;
-    Some(options)
+    options
 }
 
 #[cfg(test)]
@@ -161,21 +88,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn imports_only_display_options_and_preserves_ansi_indices() {
-        let config = "background = #282c34\nforeground = #ffffff\npalette = 2=#b5bd68\npalette = 12=#7aa6da\nfont-family = MesloLGS Nerd Font Mono\nfont-size = 13\ncommand = ignored\nenv = ignored\n";
-        let opts = parse(config).unwrap();
-        assert_eq!(opts["theme"]["green"], "#b5bd68");
-        assert_eq!(opts["theme"]["brightBlue"], "#7aa6da");
-        assert_eq!(opts["theme"]["selectionForeground"], "#282c34");
-        assert_eq!(opts["fontFamily"], "MesloLGS Nerd Font Mono");
-        assert_eq!(opts["fontSize"], 13.0);
-        assert_eq!(opts["drawBoldTextInBrightColors"], false);
-        assert!(!opts.to_string().contains("ignored"));
-    }
-
-    #[test]
-    fn invalid_or_partial_profiles_keep_the_builtin_theme() {
-        assert!(parse("background = #zzzzzz\nforeground = #ffffff").is_none());
-        assert!(parse("font-family = Mono").is_none());
+    fn ghostty_cannot_replace_rowser_colors() {
+        let config = "background = #282c34\nforeground = #ffffff\npalette = 2=#b5bd68\ncursor-color = #123456\nfont-family = MesloLGS Nerd Font Mono\nfont-size = 13\ncursor-style = bar\ncommand = ignored\nenv = ignored\n";
+        assert_eq!(
+            parse(config),
+            json!({"fontFamily":"MesloLGS Nerd Font Mono", "fontSize":13.0, "cursorStyle":"bar"})
+        );
+        assert_eq!(parse("font-size = 0\nbold-color = bright"), json!({}));
     }
 }

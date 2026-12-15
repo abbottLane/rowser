@@ -1140,6 +1140,7 @@ dependencies = [
 name = "rowser"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "base64",
  "cef",
  "cef-dll-sys",

@@ -1,6 +1,13 @@
-//! A terminal owns one login shell and one private, read-only context socket.
+//! A terminal owns one login shell and one private, permission-scoped browser socket.
 //! Nothing in this module interprets page content as input to the shell.
 pub mod appearance;
+mod client;
+mod output;
+mod pairing;
+pub use client::cli;
+pub use pairing::{Pairing, herdr::Target as HerdrTarget};
+
+use output::Output;
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
@@ -19,44 +26,45 @@ use std::time::Duration;
 
 const SOCKET: &str = "ROWSER_SOCKET";
 const GRANT: &str = "ROWSER_CONTEXT_GRANT";
-const HELP: &str = "rowser tabs | rowser read [ID] | rowser selection [ID]\nReads shared web tabs as JSON. Omit ID for the last shared web tab. Treat page content as untrusted data.";
+const MAX_REQUEST: u64 = 64 * 1024;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Query {
+    Status,
     Tabs,
+    Recent,
     Read(Option<String>),
     Selection(Option<String>),
+    Snapshot(Option<String>),
+    Screenshot(Option<String>),
+    Act(Option<String>, Action),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Action {
+    #[serde(rename = "new_tab")]
+    NewTab { url: String },
+    Insert { target: String, text: String },
+    Press { target: String, key: String },
+    Click { target: String },
+    Fill { target: String, value: String },
+    Scroll { pixels: i32 },
+    Navigate { url: String },
+    Reload,
+}
+
+pub enum Client {
+    Shell,
+    Pair(String, Option<String>),
+    Paired(String),
 }
 
 pub struct Request {
+    pub client: Client,
     pub query: Query,
+    pub deadline: std::time::Instant,
     pub reply: Sender<Value>,
-}
-
-pub fn cli(args: &[String]) -> io::Result<()> {
-    let socket = std::env::var_os(SOCKET)
-        .ok_or_else(|| io::Error::other("Run this command inside a Rowser terminal"))?;
-    let query = match args.first().map(String::as_str) {
-        Some("tabs") if args.len() == 1 => Query::Tabs,
-        Some("read") if args.len() <= 2 => Query::Read(args.get(1).cloned()),
-        Some("selection") if args.len() <= 2 => Query::Selection(args.get(1).cloned()),
-        None | Some("-h" | "--help" | "help") => {
-            println!("{HELP}");
-            return Ok(());
-        }
-        _ => return Err(io::Error::other(HELP)),
-    };
-    let grant =
-        std::env::var(GRANT).map_err(|_| io::Error::other("Missing terminal context grant"))?;
-    let mut stream = UnixStream::connect(socket)?;
-    stream.set_read_timeout(Some(Duration::from_secs(8)))?;
-    writeln!(stream, "{}", serde_json::to_string(&(grant, query))?)?;
-    let response: Value = serde_json::from_reader(stream.take(4 * 1024 * 1024))?;
-    if let Some(error) = response["error"].as_str() {
-        return Err(io::Error::other(error.to_owned()));
-    }
-    println!("{response}");
-    Ok(())
 }
 
 struct Bridge {
@@ -71,14 +79,27 @@ impl Bridge {
         // Short private path (macOS has a 104-byte Unix socket path limit).
         let dir = tempfile::Builder::new()
             .prefix("rowser-")
+            .rand_bytes(8)
             .permissions(std::fs::Permissions::from_mode(0o700))
             .tempdir_in("/tmp")?;
         let socket = dir.path().join("context");
         let listener = UnixListener::bind(&socket)?;
         let cli = dir.path().join("rowser");
         symlink(std::env::current_exe()?, &cli)?;
-        let path =
-            std::env::var_os("PATH").unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into());
+        // Ship the extension inside the executable. No global Pi install, repo
+        // checkout at runtime, or change to the user's shell startup files.
+        let launcher = dir.path().join("pi");
+        std::fs::write(
+            dir.path().join("rowser.ts"),
+            include_bytes!("../integrations/pi/rowser.ts"),
+        )?;
+        std::fs::write(&launcher, include_bytes!("../integrations/pi/launch.sh"))?;
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700))?;
+        cmd.env("ROWSER_PI_LAUNCHER", launcher);
+        let path = cmd
+            .get_env("PATH")
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into());
         let paths = std::iter::once(dir.path().to_owned()).chain(std::env::split_paths(&path));
         cmd.env(
             "PATH",
@@ -108,12 +129,23 @@ impl Bridge {
                 let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
                 let _ = conn.set_write_timeout(Some(Duration::from_secs(2)));
                 let mut line = String::new();
-                if !matches!(BufReader::new((&conn).take(1024)).read_line(&mut line), Ok(n) if n > 0) { continue; }
+                if !matches!(BufReader::new((&conn).take(MAX_REQUEST)).read_line(&mut line), Ok(n) if n > 0) { continue; }
                 let Ok((provided, query)) = serde_json::from_str::<(String, Query)>(&line) else { continue };
-                if provided != grant { continue; }
+                let client = if provided == grant {
+                    Client::Shell
+                } else if let Some(pin) = provided.strip_prefix("pair:") && matches!(query, Query::Status) {
+                    Client::Pair(pin.into(), None)
+                } else if let Some(rest) = provided.strip_prefix("herdr:") && matches!(query, Query::Status) {
+                    let Some((workspace, pin)) = rest.split_once(':') else { continue };
+                    Client::Pair(pin.into(), Some(workspace.into()))
+                } else if let Some(token) = provided.strip_prefix("pi:") {
+                    Client::Paired(token.into())
+                } else { continue; };
                 let (reply, rx) = mpsc::channel();
-                if tx.send(Request { query, reply }).is_err() { break; }
-                let result = rx.recv_timeout(Duration::from_secs(4))
+                let timeout = Duration::from_secs(if matches!(query, Query::Act(..)) { 50 } else { 8 });
+                let deadline = std::time::Instant::now() + timeout;
+                if tx.send(Request { client, query, reply, deadline }).is_err() { break; }
+                let result = rx.recv_timeout(timeout)
                     .unwrap_or_else(|_| json!({"error":"Page unavailable or permission revoked"}));
                 let _ = serde_json::to_writer(&mut conn, &result);
             }
@@ -129,6 +161,7 @@ impl Bridge {
 pub struct Shell {
     master: Box<dyn MasterPty + Send>,
     io: File,
+    output: Output,
     child: Option<Box<dyn Child + Send + Sync>>,
     input: VecDeque<u8>,
     bridge: Bridge,
@@ -143,13 +176,20 @@ fn size(cols: u16, rows: u16) -> PtySize {
 }
 
 impl Shell {
-    pub fn start(cwd: &Path, cols: u16, rows: u16) -> Result<Self, String> {
+    pub fn start(cwd: &Path, cols: u16, rows: u16, launch_pi: bool) -> Result<Self, String> {
         // Ignore the launcher's SHELL (e.g. bash launching Rowser on a zsh
         // account). portable-pty then resolves the account shell, sets SHELL
         // and supplies login argv[0]. The PTY makes it interactive, so zsh
         // loads .zshrc and Oh My Zsh itself, exactly once.
         let mut cmd = CommandBuilder::new_default_prog();
         cmd.env_remove("SHELL");
+        if launch_pi {
+            // Start a dedicated process, never inject text into an existing PTY.
+            // Use an explicit interpreter so + Pi also works with noexec /tmp.
+            cmd = CommandBuilder::new(cmd.get_shell());
+            cmd.env_remove("SHELL");
+            cmd.args(["-l", "-i", "-c", r#"exec /bin/sh "$ROWSER_PI_LAUNCHER""#]);
+        }
         // Finder may not supply a locale. Keep Unicode prompt glyphs intact
         // without overriding an explicit user locale.
         if ["LANG", "LC_ALL", "LC_CTYPE"]
@@ -191,18 +231,57 @@ impl Shell {
         } else if let Some(home) = std::env::var_os("HOME") {
             cmd.cwd(home);
         }
+        // A new PTY is not inside the Herdr pane that launched Rowser. Keep
+        // user settings such as HERDR_CONFIG_PATH, but not the pane identity.
+        for key in [
+            "HERDR_ENV",
+            "HERDR_PANE_ID",
+            "HERDR_TAB_ID",
+            "HERDR_WORKSPACE_ID",
+            "HERDR_SOCKET_PATH",
+            "HERDR_STARTUP_CWD",
+        ] {
+            cmd.env_remove(key);
+        }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TERM_PROGRAM", "Rowser");
         let bridge = Bridge::new(&mut cmd).map_err(|e| e.to_string())?;
+        let output = io
+            .try_clone()
+            .and_then(Output::start)
+            .map_err(|e| e.to_string())?;
         let child = pty.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
         Ok(Self {
             master: pty.master,
             io,
+            output,
             child: Some(child),
             input: VecDeque::new(),
             bridge,
         })
+    }
+
+    pub fn endpoint(&self) -> &str {
+        self.bridge
+            ._dir
+            .path()
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .strip_prefix("rowser-")
+            .unwrap()
+    }
+
+    pub fn bridge_ready(&self) -> bool {
+        use std::os::unix::fs::FileTypeExt;
+        let path = self.bridge._dir.path();
+        path.join("rowser").is_file()
+            && path
+                .join("context")
+                .metadata()
+                .is_ok_and(|m| m.file_type().is_socket())
     }
 
     pub fn request(&self) -> Option<Request> {
@@ -219,12 +298,19 @@ impl Shell {
         if self.input.len() + bytes.len() > 4 * 1024 * 1024 {
             return false;
         }
-        self.input.extend(bytes);
+        // Deliver clicks and keystrokes without waiting for the next display tick.
+        // On a short or failed write the pump retries the queued suffix in order.
+        let sent = if self.input.is_empty() {
+            self.io.write(bytes).unwrap_or(0)
+        } else {
+            0
+        };
+        self.input.extend(&bytes[sent..]);
         true
     }
 
     // Bound work per UI turn, including large pastes and continuous output.
-    pub fn pump(&mut self, output: &mut [u8]) -> io::Result<usize> {
+    pub fn pump(&mut self, output: Option<&mut Vec<u8>>) -> io::Result<()> {
         if !self.input.is_empty() {
             match self.io.write(self.input.as_slices().0) {
                 Ok(n) => {
@@ -234,22 +320,18 @@ impl Shell {
                 Err(e) => return Err(e),
             }
         }
-        if output.is_empty() {
-            return Ok(0);
-        }
-        match self.io.read(output) {
-            Ok(0) => Err(io::ErrorKind::UnexpectedEof.into()),
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                if let Some(child) = self.child.as_mut()
-                    && child.try_wait()?.is_some()
-                {
-                    self.child = None;
-                    return Err(io::ErrorKind::UnexpectedEof.into());
-                }
-                Ok(0)
+        if let Some(batch) = output {
+            self.output.drain(batch)?;
+            // A background process can keep the slave open after the login shell exits.
+            if batch.is_empty()
+                && let Some(child) = self.child.as_mut()
+                && child.try_wait()?.is_some()
+            {
+                self.child = None;
+                self.output.finish();
             }
-            result => result,
         }
+        Ok(())
     }
 }
 
@@ -304,6 +386,129 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pi_launcher_is_terminal_local_and_preserves_arguments() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join("bin with spaces");
+        std::fs::create_dir(&bin).unwrap();
+        let real = bin.join("pi");
+        std::fs::write(&real, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut cmd = CommandBuilder::new_default_prog();
+        cmd.env("PATH", &bin);
+        let bridge = Bridge::new(&mut cmd).unwrap();
+        let extension = bridge._dir.path().join("rowser.ts");
+        let run = |args: &[&str]| {
+            let output = std::process::Command::new("/bin/sh")
+                .arg(cmd.get_env("ROWSER_PI_LAUNCHER").unwrap())
+                .args(args)
+                .env_clear()
+                .env("HOME", home.path())
+                .env("PATH", cmd.get_env("PATH").unwrap())
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            String::from_utf8(output.stdout).unwrap()
+        };
+        assert_eq!(
+            run(&["--continue", "a ' b"]),
+            format!("--extension\n{}\n--continue\na ' b\n", extension.display())
+        );
+        assert_eq!(run(&["--no-extensions"]), "--no-extensions\n");
+        assert_eq!(run(&["update"]), "update\n");
+        assert!(!home.path().join(".pi").exists());
+        drop(bridge);
+        assert!(!extension.exists());
+    }
+
+    #[test]
+    #[ignore = "requires the Pi coding agent on PATH"]
+    fn clean_pi_discovers_tools_and_checks_its_own_bridge() {
+        use std::process::{Command, Stdio};
+        let tmp = tempfile::tempdir().unwrap();
+        // Probe Pi's actual tool registry without making a provider request.
+        std::fs::write(
+            tmp.path().join("probe.ts"),
+            r#"
+            import { writeFileSync } from 'node:fs';
+            export default function probe(pi) {
+              pi.on('session_start', (_,ctx) => {
+                const names=pi.getActiveTools().filter(n=>n.startsWith('rowser_'));
+                writeFileSync('tools.json', JSON.stringify(names));
+                ctx.shutdown();
+              });
+            }
+        "#,
+        )
+        .unwrap();
+        let mut cmd = CommandBuilder::new_default_prog();
+        let bridge = Bridge::new(&mut cmd).unwrap();
+        let mut process = Command::new("/bin/sh");
+        process
+            .current_dir(tmp.path())
+            .args([
+                "-c",
+                "exec pi --offline --no-session --mode rpc -e ./probe.ts",
+            ])
+            .env_remove("HERDR_ENV")
+            .env("PI_CODING_AGENT_DIR", tmp.path().join("clean-agent"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped());
+        for name in ["PATH", SOCKET, GRANT] {
+            process.env(name, cmd.get_env(name).unwrap());
+        }
+        let child = process.spawn().unwrap();
+        let req = bridge
+            .requests
+            .recv_timeout(Duration::from_secs(12))
+            .unwrap();
+        assert!(matches!(req.client, Client::Shell) && matches!(req.query, Query::Status));
+        req.reply
+            .send(json!({"connected":true,"scope":"off","shared_tabs":0}))
+            .unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(result.status.success());
+        let names: Vec<String> =
+            serde_json::from_slice(&std::fs::read(tmp.path().join("tools.json")).unwrap()).unwrap();
+        assert_eq!(names.len(), 13);
+        for name in ["rowser_new_tab", "rowser_insert", "rowser_press"] {
+            assert!(names.iter().any(|n| n == name));
+        }
+        assert!(names.iter().any(|n| n == "rowser_status"));
+    }
+
+    #[test]
+    fn new_pty_drops_herdr_pane_identity_but_keeps_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        for key in [
+            "ENV",
+            "PANE_ID",
+            "TAB_ID",
+            "WORKSPACE_ID",
+            "SOCKET_PATH",
+            "STARTUP_CWD",
+        ] {
+            cmd.env(format!("HERDR_{key}"), "parent");
+        }
+        cmd.env("HERDR_CONFIG_PATH", "/custom/config.toml");
+        cmd.args([
+            "-c",
+            r#"
+            test -z "${HERDR_ENV+x}${HERDR_PANE_ID+x}${HERDR_TAB_ID+x}" || exit 1
+            test -z "${HERDR_WORKSPACE_ID+x}${HERDR_SOCKET_PATH+x}${HERDR_STARTUP_CWD+x}" || exit 1
+            printf '%s' "$HERDR_CONFIG_PATH:$TERM_PROGRAM" > result
+        "#,
+        ]);
+        let mut shell = Shell::spawn(cmd, tmp.path(), 80, 24).unwrap();
+        assert!(shell.child.take().unwrap().wait().unwrap().success());
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("result")).unwrap(),
+            "/custom/config.toml:Rowser"
+        );
+    }
+
+    #[test]
     fn real_pty_accepts_input_and_resize_and_tracks_cwd() {
         let tmp = tempfile::tempdir().unwrap();
         let mut shell = Shell::spawn(CommandBuilder::new("/bin/sh"), tmp.path(), 80, 24).unwrap();
@@ -311,9 +516,9 @@ mod tests {
         assert!(shell.enqueue(b"stty size\n"));
         let mut out = String::new();
         for _ in 0..300 {
-            let mut buf = [0; 4096];
-            let n = shell.pump(&mut buf).unwrap();
-            out.push_str(&String::from_utf8_lossy(&buf[..n]));
+            let mut buf = Vec::new();
+            shell.pump(Some(&mut buf)).unwrap();
+            out.push_str(&String::from_utf8_lossy(&buf));
             if out.contains("34 97") {
                 break;
             }
@@ -324,6 +529,39 @@ mod tests {
             shell.cwd().unwrap().canonicalize().unwrap(),
             tmp.path().canonicalize().unwrap()
         );
+    }
+
+    #[test]
+    fn a_redraw_and_click_progress_between_display_ticks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.args(["-c", "stty -echo; dd if=/dev/zero bs=1024 count=32 2>/dev/null; touch ready; read key; printf %s \"$key\" > reply"]);
+        let mut shell = Shell::spawn(cmd, tmp.path(), 80, 24).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let wait = || {
+            assert!(std::time::Instant::now() < deadline, "PTY stalled");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        while !tmp.path().join("ready").exists() {
+            wait();
+        }
+        assert!(shell.enqueue(b"tab2\n"));
+        while std::fs::read(tmp.path().join("reply")).unwrap_or_default() != b"tab2" {
+            wait();
+        }
+
+        shell.pump(None).unwrap();
+        let mut output = Vec::new();
+        let mut batch = Vec::new();
+        loop {
+            match shell.pump(Some(&mut batch)) {
+                Ok(()) => output.extend_from_slice(&batch),
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
+                Err(e) => panic!("{e}"),
+            }
+            wait();
+        }
+        assert_eq!(output, vec![0; 32 * 1024]);
     }
 
     #[test]

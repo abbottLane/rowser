@@ -2,16 +2,49 @@
   'use strict';
   const el = id => document.getElementById(id);
   const fallbackFonts = '"MesloLGS Nerd Font Mono", "MesloLGS NF", "JetBrainsMono Nerd Font Mono", Menlo, "DejaVu Sans Mono", monospace';
+  // Herdr's terminal theme uses ANSI slots as well as the default foreground/background.
+  function palette() {
+    const css = getComputedStyle(document.documentElement);
+    const color = name => css.getPropertyValue('--' + name).trim();
+    const background = color('chassis-bg'), foreground = color('text-primary');
+    return {
+      background, foreground, cursor: color('neon-primary'), cursorAccent: background,
+      selectionBackground: `rgba(${color('neon-primary-rgb')}, 0.28)`,
+      black: '#080a10', red: '#ff617c', green: '#53dfa3', yellow: '#f4c363',
+      blue: '#78aaff', magenta: '#d399ff', cyan: color('neon-primary'), white: color('text-secondary'),
+      brightBlack: color('text-muted'), brightRed: '#ff8fa3', brightGreen: '#8afac5',
+      brightYellow: '#ffe397', brightBlue: '#a2caff', brightMagenta: '#ebbdff',
+      brightCyan: color('lcd-text'), brightWhite: foreground
+    };
+  }
   const term = new Terminal({
     fontFamily: fallbackFonts, fontSize: 14,
     cursorBlink: true, scrollback: 10000, macOptionIsMeta: true,
-    theme: { background: '#0b0f16', foreground: '#d9e2ef', cursor: '#6fddf3', selectionBackground: '#355476' }
+    theme: palette()
   });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
   term.open(el('screen'));
   let connected = false;
-  let lastPage, lastUrl;
+  let lastPage, lastUrl, promptKey, permissions, agentChoice;
+  let connecting = false;
+  el('options').addEventListener('beforetoggle', event => {
+    agentChoice = null;
+    connecting = event.newState === 'open' && event.source === el('agents') && !permissions?.paired;
+    if (event.newState !== 'open') return;
+    el('options').classList.toggle('connecting', connecting);
+    el('accessTitle').textContent = connecting ? 'Connect agents · Local Herdr (default)' : 'Browser access';
+    el('agentInfo').hidden = el('shareLabel').hidden = !connecting;
+    el('pi').hidden = el('scopes').hidden = connecting;
+    if (connecting) {
+      el('agentNote').classList.remove('error');
+      el('workspaceName').textContent = 'Looking for the focused workspace…';
+      el('agentNote').textContent = '';
+      send({type: 'discover'});
+    }
+    el('screenshots').checked = !!permissions?.screenshots;
+    el('control').checked = !!permissions?.control;
+  });
   const send = cmd => window.__rowserSend(JSON.stringify(cmd));
   const open = () => {
     fit.fit();
@@ -22,11 +55,35 @@
   term.onData(data => { if (connected) send({type: 'input', data}); });
   new ResizeObserver(() => fit.fit()).observe(el('screen'));
   window.addEventListener('focus', () => { if (!el('options').matches(':popover-open')) term.focus(); });
-  for (const scope of ['page', 'folder', 'workspace', 'revoke']) {
+  for (const scope of ['page', 'folder', 'workspace', 'pause', 'revoke']) {
     el(scope).onclick = event => {
       if (!event.isTrusted || !connected) return;
-      send({type: 'share', scope, page: lastPage, url: lastUrl});
+      const connect = connecting && scope !== 'revoke';
+      if (connect && !agentChoice) return;
+      send({type: 'share', scope, page: lastPage, url: lastUrl, agent: connect ? agentChoice : null,
+        access: {screenshots: el('screenshots').checked, control: el('control').checked}});
+      if (connect) {
+        agentChoice = null;
+        el('scopes').hidden = true;
+        el('agentNote').textContent = 'Connecting…';
+        return;
+      }
       el('options').hidePopover();
+      term.focus();
+    };
+  }
+  for (const type of ['invite', 'herdr', 'unpair']) {
+    el(type).onclick = event => {
+      if (connected && event.isTrusted) send(type === 'herdr' ? {type: 'invite', herdr: true} : {type});
+    };
+  }
+  el('pin').onclick = () => el('pin').select();
+  for (const choice of ['allow', 'deny']) {
+    el(choice).onclick = event => {
+      if (!event.isTrusted || !connected || !promptKey) return;
+      send({type: 'decide', key: promptKey, allow: choice === 'allow'});
+      promptKey = null;
+      el('approval').hidden = true;
       term.focus();
     };
   }
@@ -36,34 +93,80 @@
     open();
   };
   window.terminalEvent = msg => {
-    if (msg.appearance) {
+    if (msg.agentTarget || msg.agentError) {
+      if (!connecting) return;
+      const target = msg.agentTarget;
+      agentChoice = target?.choice;
+      el('scopes').hidden = !target;
+      el('agentNote').classList.toggle('error', !target);
+      el('workspaceName').textContent = target ? `${target.label || 'Workspace'} · ${target.id}` : 'Not connected';
+      el('agentNote').textContent = msg.agentError ||
+        'Share with all current and future Pi panes in this workspace until disconnected. Replaces its previous link.' +
+        (target.install ? ' This installs Rowser in ~/.pi/agent/extensions. Start a new Pi pane for first use.' : ' Send a prompt in Pi to use the link.');
+    } else if (msg.appearance) {
       const options = msg.appearance;
       // Ghostty bundles JetBrains Mono. Use an installed Nerd Font when the
       // bundled font isn't available to Chromium, including Powerline glyphs.
       const family = options.fontFamily || 'JetBrains Mono';
       term.options = { ...options, fontFamily: `${CSS.escape(family)}, ${fallbackFonts}` };
-      document.body.style.backgroundColor = options.theme.background;
       fit.fit();
       term.refresh(0, term.rows - 1);
     } else if (msg.output) {
-      const bytes = Uint8Array.from(atob(msg.output), c => c.charCodeAt(0));
+      const bytes = Uint8Array.fromBase64(msg.output);
       term.write(bytes, () => send({type: 'ack'}));
     } else if (msg.exit) {
       connected = false;
+      el('approval').hidden = true;
       el('options').hidePopover();
       el('state').textContent = msg.exit;
-      el('access').hidden = el('revoke').hidden = true;
+      el('agents').hidden = el('access').hidden = el('revoke').hidden = true;
       el('restart').hidden = false;
     } else if (msg.warning) {
       el('state').textContent = msg.warning;
     } else if (msg.scope) {
+      const root = document.documentElement;
+      if (msg.skin && root.dataset.skin !== msg.skin) {
+        root.dataset.skin = msg.skin;
+        term.options.theme = palette();
+      }
       connected = true;
       lastPage = msg.page;
       lastUrl = msg.url;
-      el('state').textContent = '';
+      permissions = msg;
+      el('herdr').hidden = el('invite').hidden = msg.scope === 'off' || msg.paired || !!msg.invite;
+      el('pause').hidden = !msg.herdr || msg.scope === 'off';
+      el('unpair').hidden = !msg.paired && !msg.invite;
+      el('unpair').textContent = msg.herdr ? 'Disconnect Herdr workspace' : msg.paired ? 'Disconnect Pi' : 'Cancel pairing';
+      el('pin').hidden = !msg.invite;
+      el('pin').value = msg.invite || '';
+      el('pairNote').textContent = msg.herdr ? `Herdr ${msg.herdr} linked. Each time you share, all Pi panes in that workspace have access. Stop sharing also disconnects the workspace.` :
+        msg.paired ? 'Paired for up to 24 hours. Sharing this terminal also shares with the paired Pi process, including after a restart.' :
+        msg.invite?.startsWith('herdr-') ? 'Run /rowser pair in one Pi pane in Herdr. Paste this code into the dialog within 2 minutes, never into chat. This links the whole workspace across Rowser restarts.' :
+        msg.invite ? 'Copy this code into the /rowser pair dialog in Pi within 2 minutes. Never send it in chat.' :
+        msg.scope === 'off' ? 'Choose a scope first, then reopen this menu to pair a persistent pane.' :
+        'Choose which Pi agents should follow this terminal’s sharing permissions.';
+      promptKey = msg.prompt?.key;
+      el('approval').hidden = !promptKey;
+      el('target').textContent = msg.prompt?.url || '';
+      el('description').textContent = msg.prompt?.description || '';
+      el('state').textContent = !msg.ready ? 'Bridge unavailable · start a fresh terminal' :
+        msg.command ? `Last request: ${msg.command}` : msg.scope === 'off' ? '' : 'Waiting for agent · run rowser status';
       el('cwd').textContent = el('cwd').title = msg.cwd;
+      if (connecting && msg.paired) {
+        el('options').hidePopover();
+        term.focus();
+      }
+      el('agents').hidden = !!msg.invite;
+      el('agents').disabled = !msg.ready;
+      const link = msg.herdr ? `Herdr ${msg.herdr}` : 'Pi';
+      const state = msg.scope === 'off' ? 'paused' : msg.piSeen ? 'connected' : 'linked';
+      el('agents').textContent = msg.paired ? `${link} · ${state}` : 'Connect agents';
+      el('agents').classList.toggle('linked', !!msg.paired && msg.scope !== 'off');
+      el('agents').title = msg.paired ? (msg.scope === 'off' ? 'Choose a scope to resume sharing' :
+        `${msg.piSeen ? 'Pi has contacted this terminal' : 'Waiting for a Pi request'} · ${msg.label} · read${msg.screenshots ? ' · screenshots' : ''}${msg.control ? ' · control' : ''}`) : 'Share browser tabs with Pi in a local Herdr workspace';
       el('access').hidden = el('access').disabled = false;
-      el('access').textContent = (msg.scope === 'off' ? 'Browser access: ' : 'Sharing: ') + msg.label + ' ▾';
+      el('access').textContent = (msg.scope === 'off' ? 'Browser access: ' : 'Sharing: ') + msg.label +
+        (msg.screenshots ? ' · screenshots' : '') + (msg.control ? ' · control' : '') + ' ▾';
       el('access').classList.toggle('shared', msg.scope !== 'off');
       el('revoke').hidden = msg.scope === 'off';
       el('page').hidden = !lastPage;
