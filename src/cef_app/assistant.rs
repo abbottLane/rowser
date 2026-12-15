@@ -794,21 +794,32 @@ pub fn spawn_agy_turn(
 type ViewportCallback = Box<dyn FnOnce(Option<String>) + Send>;
 
 pub fn capture_viewport(browser: &Browser, callback: ViewportCallback) -> Option<Registration> {
-    use std::sync::atomic::{AtomicI32, Ordering};
-    static NEXT: AtomicI32 = AtomicI32::new(1);
-    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    use std::sync::atomic::AtomicI32;
     let host = browser.host()?;
-    let mut observer = ScreenshotObserver::new(id, Arc::new(Mutex::new(Some(callback))));
+    let target_msg_id = Arc::new(AtomicI32::new(0));
+    let mut observer = ScreenshotObserver::new(
+        target_msg_id.clone(),
+        Arc::new(Mutex::new(Some(callback))),
+    );
     let registration = host.add_dev_tools_message_observer(Some(&mut observer))?;
-    // Page.captureScreenshot defaults to PNG.
+    // Page.captureScreenshot defaults to PNG; pass message_id=0 so CEF assigns a
+    // monotonically increasing ID that can never collide with prior DevTools Input.* calls.
     let method = CefString::from("Page.captureScreenshot");
-    (host.execute_dev_tools_method(id, Some(&method), None) != 0).then_some(registration)
+    let params_json = CefString::from(r#"{"format":"png","fromSurface":true}"#);
+    let mut params = cef::parse_json(Some(&params_json), JsonParserOptions::RFC)
+        .and_then(|v| v.dictionary());
+    let assigned = host.execute_dev_tools_method(0, Some(&method), params.as_mut());
+    if assigned == 0 {
+        return None;
+    }
+    target_msg_id.store(assigned, Ordering::SeqCst);
+    Some(registration)
 }
 
 // One-shot observer for `Page.captureScreenshot` via `execute_dev_tools_method`.
 wrap_dev_tools_message_observer! {
     pub struct ScreenshotObserver {
-        target_msg_id: i32,
+        target_msg_id: Arc<std::sync::atomic::AtomicI32>,
         callback: Arc<Mutex<Option<ViewportCallback>>>,
     }
 
@@ -820,7 +831,8 @@ wrap_dev_tools_message_observer! {
             success: ::std::os::raw::c_int,
             result: Option<&[u8]>,
         ) {
-            if message_id != self.target_msg_id {
+            let target = self.target_msg_id.load(Ordering::SeqCst);
+            if target == 0 || message_id != target {
                 return;
             }
             let cb = self.callback.lock().ok().and_then(|mut g| g.take());

@@ -18,6 +18,7 @@ pub(super) struct Terminals {
     pub(super) launch_pi: HashSet<String>,
     pair_dir: std::path::PathBuf,
     recent: Vec<String>,
+    bg_keep_awake: HashMap<String, Instant>,
     ticking: bool,
 }
 
@@ -34,6 +35,126 @@ impl Terminals {
         self.recent.insert(0, id.to_owned());
         self.recent.truncate(100);
     }
+
+    /// Extends the temporary keep-awake window for a background tab. Returns `true`
+    /// only when `terminal_tick` is active so expired entries are guaranteed to re-hide.
+    pub(super) fn keep_bg_awake(&mut self, id: &str, duration: Duration) -> bool {
+        if !self.ticking {
+            return false;
+        }
+        let deadline = Instant::now() + duration;
+        self.bg_keep_awake
+            .entry(id.to_owned())
+            .and_modify(|existing| {
+                if deadline > *existing {
+                    *existing = deadline;
+                }
+            })
+            .or_insert(deadline);
+        true
+    }
+
+    pub(super) fn is_bg_awake(&self, id: &str) -> bool {
+        self.bg_keep_awake
+            .get(id)
+            .is_some_and(|deadline| Instant::now() < *deadline)
+    }
+
+    fn drain_expired_bg_awake(&mut self, now: Instant) -> Vec<String> {
+        let expired: Vec<String> = self
+            .bg_keep_awake
+            .iter()
+            .filter_map(|(id, deadline)| (now >= *deadline).then(|| id.clone()))
+            .collect();
+        for id in &expired {
+            self.bg_keep_awake.remove(id);
+        }
+        expired
+    }
+
+    pub(super) fn sync_auto_approve(&mut self, enabled: bool) {
+        let now = Instant::now();
+        for session in self.sessions.values_mut() {
+            if session.scope != Scope::Off && session.access.control {
+                session.access.auto_approve = enabled;
+                if enabled
+                    && let Some(p) = session.pending.as_mut()
+                    && matches!(p.stage, Stage::Confirm(_))
+                {
+                    p.stage = Stage::Ready;
+                }
+            }
+            session.status = Value::Null;
+            session.next_refresh = now;
+        }
+    }
+}
+
+fn folder_path(store: &WorkspaceStore, folder_id: &str) -> String {
+    let mut parts = Vec::new();
+    let mut cur = Some(folder_id);
+    for _ in 0..16 {
+        let Some(id) = cur else { break };
+        let Some(folder) = store.folder(id) else { break };
+        parts.push(folder.name.as_str());
+        cur = folder.parent_id.as_deref();
+    }
+    parts.reverse();
+    parts.join("/")
+}
+
+fn resolve_folder(store: &WorkspaceStore, spec: &str) -> Result<String, String> {
+    let spec = spec.trim();
+    if spec.is_empty() {
+        return Err("Folder name or ID cannot be empty.".into());
+    }
+    if let Some(folder) = store.folder(spec) {
+        return Ok(folder.id.clone());
+    }
+    let needle = spec.to_ascii_lowercase();
+    let path_matches: Vec<_> = store
+        .state
+        .folders
+        .iter()
+        .filter(|f| folder_path(store, &f.id).to_ascii_lowercase() == needle)
+        .collect();
+    if path_matches.len() == 1 {
+        return Ok(path_matches[0].id.clone());
+    }
+    let name_matches: Vec<_> = store
+        .state
+        .folders
+        .iter()
+        .filter(|f| f.name.to_ascii_lowercase() == needle)
+        .collect();
+    match name_matches.len() {
+        1 => Ok(name_matches[0].id.clone()),
+        0 => Err(format!(
+            "Folder {spec:?} not found. Run rowser folders to see available folders."
+        )),
+        _ => {
+            let paths: Vec<_> = name_matches
+                .iter()
+                .map(|f| format!("{} ({})", folder_path(store, &f.id), f.id))
+                .collect();
+            Err(format!(
+                "Folder {spec:?} is ambiguous. Specify a folder ID or full path: {}",
+                paths.join(", ")
+            ))
+        }
+    }
+}
+
+fn png_dimensions_from_b64(b64: &str) -> Option<(u32, u32)> {
+    // PNG signature (8 bytes) + IHDR length/type (8 bytes) + width (4) + height (4) = 24 bytes -> 32 base64 chars.
+    let prefix = b64.get(..32)?;
+    let bytes = BASE64_STANDARD.decode(prefix).ok()?;
+    if bytes.len() < 24 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return None;
+    }
+    let w = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+    let h = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+    Some((w, h))
 }
 
 #[derive(Default, Deserialize, Clone, Copy)]
@@ -41,6 +162,7 @@ impl Terminals {
 struct Access {
     screenshots: bool,
     control: bool,
+    auto_approve: bool,
 }
 
 impl Access {
@@ -60,7 +182,23 @@ impl Access {
             Query::Act(_, Action::Press { key, .. }) if !input::valid_key(key) => {
                 Err("Unsupported key. Use editing/navigation keys, Shift+Tab, or Mod+A/B/I/U/Z.")
             }
-            Query::Act(_, Action::Navigate { url } | Action::NewTab { url })
+            Query::Act(
+                _,
+                Action::ClickAt {
+                    x,
+                    y,
+                    button,
+                    clicks,
+                },
+            ) if !input::valid_click_at(*x, *y, button.as_deref(), *clicks) => {
+                Err("Expected viewport coordinates 0–10000, button left|right|middle, clicks 1–2")
+            }
+            Query::Act(_, Action::CreateFolder { name, .. })
+                if name.trim().is_empty() || name.trim().chars().count() > 80 =>
+            {
+                Err("Expected a folder name between 1 and 80 characters")
+            }
+            Query::Act(_, Action::Navigate { url } | Action::NewTab { url, .. })
                 if !valid_destination(url) =>
             {
                 Err("Expected an HTTP(S) URL")
@@ -101,11 +239,41 @@ fn valid_destination(url: &str) -> bool {
 }
 
 impl Scope {
-    fn new_tab_folder(&self) -> Result<Option<String>, &'static str> {
+    fn resolve_new_tab_folder(
+        &self,
+        store: &WorkspaceStore,
+        requested: Option<&str>,
+    ) -> Result<Option<String>, String> {
         match self {
-            Self::Workspace => Ok(None),
-            Self::Folder(id) => Ok(id.clone()),
-            _ => Err("Share a folder or all web tabs to open new tabs."),
+            Self::Workspace => match requested {
+                None => Ok(None),
+                Some(spec)
+                    if spec.eq_ignore_ascii_case("none")
+                        || spec.eq_ignore_ascii_case("unfiled") =>
+                {
+                    Ok(None)
+                }
+                Some(spec) => resolve_folder(store, spec).map(Some),
+            },
+            Self::Folder(scoped) => match requested {
+                None => Ok(scoped.clone()),
+                Some(spec)
+                    if (spec.eq_ignore_ascii_case("none")
+                        || spec.eq_ignore_ascii_case("unfiled"))
+                        && scoped.is_none() =>
+                {
+                    Ok(None)
+                }
+                Some(spec) => {
+                    let resolved = resolve_folder(store, spec)?;
+                    if scoped.as_deref() == Some(resolved.as_str()) {
+                        Ok(Some(resolved))
+                    } else {
+                        Err("This terminal only has access to its current folder.".into())
+                    }
+                }
+            },
+            _ => Err("Share a folder or all web tabs to open new tabs.".into()),
         }
     }
 
@@ -153,14 +321,26 @@ enum Stage {
     Loading,
     Renderer,
     NativeInput(i32),
-    Screenshot(Receiver<Option<String>>, Registration),
+    ScreenshotStarting,
+    Screenshot {
+        rx: Receiver<Option<String>>,
+        _registration: Registration,
+        restore_hidden: bool,
+        viewport: (i32, i32),
+    },
 }
 
 enum Dispatch {
-    Open(Option<String>, Pending),
+    Open(Option<String>, bool, Pending),
+    MoveTab(String, Option<String>, Pending),
+    CloseTab(String, Pending),
+    ActivateTab(String, Pending),
+    CreateFolder(String, Option<String>, Pending),
     Wake(String),
     Input(Browser, Pending),
-    Renderer(Browser, String, Option<String>),
+    Renderer(Browser, String, String, Option<String>),
+    StartScreenshot(String, String, Browser),
+    RestoreHidden(String),
     Navigate(Browser, Pending),
 }
 
@@ -250,6 +430,7 @@ impl Session {
             "ready":self.shell.bridge_ready(), "command":self.last_command, "prompt":prompt,
             "piSeen":self.pi_seen,"paired":self.pairing.paired(),"invite":self.pairing.code(),"herdr":self.pairing.herdr(),
             "screenshots":self.access.screenshots,"control":self.access.control,
+            "autoApprove":self.access.auto_approve,"defaultAutoApprove":store.state.agent_auto_approve,
             "folder":tab.folder_id.is_some(), "page":page.map(|p| &p.id),
             "title":page.map(Tab::display_title), "url":page.map(|p| &p.url)});
         if status == self.status {
@@ -297,6 +478,7 @@ impl Session {
             Query::Status => "status",
             Query::Tabs => "tabs",
             Query::Recent => "recent",
+            Query::Folders => "folders",
             Query::Read(_) => "read",
             Query::Selection(_) => "selection",
             Query::Snapshot(_) => "snapshot",
@@ -307,7 +489,7 @@ impl Session {
             let _ = req
                 .reply
                 .send(json!({"connected":true,"scope":self.scope.name(),"paired":matches!(req.client,BridgeClient::Paired(_)),
-                "screenshots":self.access.screenshots,"control":self.access.control,
+                "screenshots":self.access.screenshots,"control":self.access.control,"auto_approve":self.access.auto_approve,
                 "shared_tabs":store.state.tabs.iter().filter(|t|self.scope.allows(t)).count()}));
             return None;
         }
@@ -321,19 +503,97 @@ impl Session {
             let _ = req.reply.send(json!({"error":error}));
             return None;
         }
-        // Creating a tab needs no existing web tab or implicit default target.
-        if let Query::Act(_, Action::NewTab { url }) = &req.query {
-            if let Err(reason) = self.scope.new_tab_folder() {
-                let _ = req.reply.send(json!({"error":reason}));
-                return None;
+        let auto_approve = self.access.auto_approve || store.state.agent_auto_approve;
+        let confirm_or_ready = |desc: String| {
+            if auto_approve {
+                Stage::Ready
+            } else {
+                Stage::Confirm(desc)
             }
+        };
+        // Creating a tab or folder needs no existing web tab or implicit default target.
+        if let Query::Act(_, Action::NewTab { url, folder, activate }) = &req.query {
+            let resolved_folder = match self.scope.resolve_new_tab_folder(store, folder.as_deref()) {
+                Ok(f) => f,
+                Err(reason) => {
+                    let _ = req.reply.send(json!({"error":reason}));
+                    return None;
+                }
+            };
+            let where_desc = match resolved_folder.as_deref() {
+                Some(fid) => format!(" in folder {:?}", folder_path(store, fid)),
+                None => String::new(),
+            };
+            let kind_desc = if *activate { "tab" } else { "background tab" };
             self.pending = Some(Pending {
                 key: uuid::Uuid::new_v4().to_string(),
                 id: String::new(),
                 url: url.clone(),
-                stage: Stage::Confirm("Open this URL in a new background tab".into()),
+                stage: confirm_or_ready(format!(
+                    "Open this URL in a new {kind_desc}{where_desc}"
+                )),
                 request: req,
             });
+            return self.poll(store, live);
+        }
+        if let Query::Act(_, Action::CreateFolder { name, parent }) = &req.query {
+            if self.scope != Scope::Workspace {
+                let _ = req
+                    .reply
+                    .send(json!({"error":"Share all web tabs to create folders."}));
+                return None;
+            }
+            let parent_desc = match parent.as_deref() {
+                None => String::new(),
+                Some(spec) => match resolve_folder(store, spec) {
+                    Ok(pid) => format!(" under {:?}", folder_path(store, &pid)),
+                    Err(reason) => {
+                        let _ = req.reply.send(json!({"error":reason}));
+                        return None;
+                    }
+                },
+            };
+            let trimmed = name.trim();
+            self.pending = Some(Pending {
+                key: uuid::Uuid::new_v4().to_string(),
+                id: String::new(),
+                url: String::new(),
+                stage: confirm_or_ready(format!("Create folder {trimmed:?}{parent_desc}")),
+                request: req,
+            });
+            return self.poll(store, live);
+        }
+        if matches!(req.query, Query::Folders) {
+            let folders: Vec<_> = match &self.scope {
+                Scope::Workspace => store
+                    .state
+                    .folders
+                    .iter()
+                    .map(|f| {
+                        json!({
+                            "id": f.id,
+                            "name": f.name,
+                            "parent_id": f.parent_id,
+                            "path": folder_path(store, &f.id),
+                            "color": f.color,
+                        })
+                    })
+                    .collect(),
+                Scope::Folder(Some(fid)) => store
+                    .folder(fid)
+                    .map(|f| {
+                        vec![json!({
+                            "id": f.id,
+                            "name": f.name,
+                            "parent_id": f.parent_id,
+                            "path": folder_path(store, &f.id),
+                            "color": f.color,
+                        })]
+                    })
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            let _ = req.reply.send(json!(folders));
             return None;
         }
         let viewed = || {
@@ -347,9 +607,24 @@ impl Session {
             _ => viewed().next().map(|t| t.id.as_str()),
         };
         let target = match &req.query {
-            Query::Status => unreachable!(),
+            Query::Status | Query::Folders => unreachable!(),
             Query::Tabs | Query::Recent => {
-                let describe = |t: &Tab| json!({"id":t.id,"title":t.display_title(),"url":t.url,"loaded":live.get(&t.id).is_some_and(|l|l.browser.is_some()),"current":Some(t.id.as_str())==default});
+                let describe = |t: &Tab| {
+                    let folder = t
+                        .folder_id
+                        .as_deref()
+                        .filter(|fid| store.folder(fid).is_some())
+                        .map(|fid| folder_path(store, fid));
+                    json!({
+                        "id": t.id,
+                        "title": t.display_title(),
+                        "url": t.url,
+                        "folder_id": t.folder_id,
+                        "folder": folder,
+                        "loaded": live.get(&t.id).is_some_and(|l| l.browser.is_some()),
+                        "current": Some(t.id.as_str()) == default,
+                    })
+                };
                 let tabs: Vec<_> = if matches!(req.query, Query::Recent) {
                     viewed().map(describe).collect()
                 } else {
@@ -379,13 +654,62 @@ impl Session {
                 .send(json!({"error":"Tab not shared. Use rowser tabs to choose an ID."}));
             return None;
         };
+        if let Query::Act(_, Action::MoveTab { folder }) = &req.query {
+            if self.scope != Scope::Workspace {
+                let _ = req
+                    .reply
+                    .send(json!({"error":"Share all web tabs to move tabs between folders."}));
+                return None;
+            }
+            let dest_desc = match folder.as_deref() {
+                None => "Unfiled".to_string(),
+                Some(spec)
+                    if spec.eq_ignore_ascii_case("none")
+                        || spec.eq_ignore_ascii_case("unfiled") =>
+                {
+                    "Unfiled".to_string()
+                }
+                Some(spec) => match resolve_folder(store, spec) {
+                    Ok(fid) => format!("folder {:?}", folder_path(store, &fid)),
+                    Err(reason) => {
+                        let _ = req.reply.send(json!({"error":reason}));
+                        return None;
+                    }
+                },
+            };
+            self.pending = Some(Pending {
+                key: uuid::Uuid::new_v4().to_string(),
+                id: tab.id.clone(),
+                url: tab.url.clone(),
+                stage: confirm_or_ready(format!("Move {:?} to {dest_desc}", tab.display_title())),
+                request: req,
+            });
+            return self.poll(store, live);
+        }
+        if matches!(req.query, Query::Act(_, Action::CloseTab)) {
+            self.pending = Some(Pending {
+                key: uuid::Uuid::new_v4().to_string(),
+                id: tab.id.clone(),
+                url: tab.url.clone(),
+                stage: confirm_or_ready(format!("Close tab {:?}", tab.display_title())),
+                request: req,
+            });
+            return self.poll(store, live);
+        }
+        if matches!(req.query, Query::Act(_, Action::ActivateTab)) {
+            self.pending = Some(Pending {
+                key: uuid::Uuid::new_v4().to_string(),
+                id: tab.id.clone(),
+                url: tab.url.clone(),
+                stage: confirm_or_ready(format!("Switch to tab {:?}", tab.display_title())),
+                request: req,
+            });
+            return self.poll(store, live);
+        }
         let element = match &req.query {
             Query::Act(
                 _,
-                Action::Click { target }
-                | Action::Fill { target, .. }
-                | Action::Insert { target, .. }
-                | Action::Press { target, .. },
+                Action::Click { target } | Action::Fill { target, .. },
             ) => {
                 let Some((_, label)) = self.elements.get(target).filter(|(id, _)| id == &tab.id)
                 else {
@@ -394,21 +718,61 @@ impl Session {
                 };
                 format!("{label:?} ({target})")
             }
+            Query::Act(
+                _,
+                Action::Insert { target, .. } | Action::Press { target, .. },
+            ) => match target.as_deref() {
+                None | Some("@active") => "focused element".into(),
+                Some(ref_id) => {
+                    let Some((_, label)) =
+                        self.elements.get(ref_id).filter(|(id, _)| id == &tab.id)
+                    else {
+                        let _=req.reply.send(json!({"error":"Unknown reference. Run rowser snapshot for this tab first, or use @active."}));
+                        return None;
+                    };
+                    format!("{label:?} ({ref_id})")
+                }
+            },
             _ => String::new(),
         };
         let stage = match &req.query {
             Query::Act(_, action) => match action {
-                Action::NewTab { .. } => unreachable!(),
+                Action::NewTab { .. }
+                | Action::MoveTab { .. }
+                | Action::CloseTab
+                | Action::ActivateTab
+                | Action::CreateFolder { .. } => {
+                    unreachable!()
+                }
+                Action::ClickAt {
+                    x,
+                    y,
+                    button,
+                    clicks,
+                } => {
+                    let verb = if *clicks == Some(2) {
+                        "Double-click"
+                    } else if button.as_deref() == Some("right") {
+                        "Right-click"
+                    } else if button.as_deref() == Some("middle") {
+                        "Middle-click"
+                    } else {
+                        "Click"
+                    };
+                    confirm_or_ready(format!("{verb} at ({x}, {y})"))
+                }
                 Action::Insert { text, .. } => {
-                    Stage::Confirm(format!("Insert {text:?} at {element}"))
+                    confirm_or_ready(format!("Insert {text:?} at {element}"))
                 }
-                Action::Press { key, .. } => Stage::Confirm(format!("Press {key} on {element}")),
-                Action::Click { .. } => Stage::Confirm(format!("Click {element}")),
+                Action::Press { key, .. } => {
+                    confirm_or_ready(format!("Press {key} on {element}"))
+                }
+                Action::Click { .. } => confirm_or_ready(format!("Click {element}")),
                 Action::Fill { value, .. } => {
-                    Stage::Confirm(format!("Fill {element} with {value:?}"))
+                    confirm_or_ready(format!("Fill {element} with {value:?}"))
                 }
-                Action::Navigate { url } => Stage::Confirm(format!("Navigate to {url}")),
-                Action::Reload => Stage::Confirm("Reload page".into()),
+                Action::Navigate { url } => confirm_or_ready(format!("Navigate to {url}")),
+                Action::Reload => confirm_or_ready("Reload page".into()),
                 Action::Scroll { .. } => Stage::Ready,
             },
             _ => Stage::Ready,
@@ -449,25 +813,50 @@ impl Session {
         live: &HashMap<String, LiveTab>,
     ) -> Option<Dispatch> {
         let mut p = pending.take()?;
-        let fail = |error: &str| {
+        let restore_if_screenshot = |stage: &Stage, id: &str| -> Option<Dispatch> {
+            matches!(stage, Stage::Screenshot { restore_hidden: true, .. })
+                .then(|| Dispatch::RestoreHidden(id.to_owned()))
+        };
+        let fail = |p: Pending, error: &str| {
+            let restore = restore_if_screenshot(&p.stage, &p.id);
             let _ = p.request.reply.send(json!({"error":error}));
-            None
+            restore
         };
         if matches!(&p.request.client, BridgeClient::Paired(token) if !pairing.authorize(token)) {
-            return fail("Pi link expired. Run /rowser pair.");
+            return fail(p, "Pi link expired. Run /rowser pair.");
         }
         if let Err(reason) = access.check(&p.request.query) {
-            return fail(reason);
+            return fail(p, reason);
         }
         if Instant::now() + Duration::from_millis(250) >= p.request.deadline {
-            return fail("Browser request timed out");
+            return fail(p, "Browser request timed out");
         }
-        if matches!(p.request.query, Query::Act(_, Action::NewTab { .. })) {
-            let Ok(folder) = scope.new_tab_folder() else {
-                return fail("Sharing changed");
+        if let Query::Act(_, Action::NewTab { folder, activate, .. }) = &p.request.query {
+            let folder = folder.clone();
+            let activate = *activate;
+            let Ok(resolved) = scope.resolve_new_tab_folder(store, folder.as_deref()) else {
+                return fail(p, "Sharing or folder changed");
             };
             if matches!(p.stage, Stage::Ready) {
-                return Some(Dispatch::Open(folder, p));
+                return Some(Dispatch::Open(resolved, activate, p));
+            }
+            *pending = Some(p);
+            return None;
+        }
+        if let Query::Act(_, Action::CreateFolder { name, parent }) = &p.request.query {
+            if *scope != Scope::Workspace {
+                return fail(p, "Sharing changed");
+            }
+            let name = name.trim().to_owned();
+            let resolved_parent = match parent.as_deref() {
+                None => None,
+                Some(spec) => match resolve_folder(store, spec) {
+                    Ok(pid) => Some(pid),
+                    Err(reason) => return fail(p, &reason),
+                },
+            };
+            if matches!(p.stage, Stage::Ready) {
+                return Some(Dispatch::CreateFolder(name, resolved_parent, p));
             }
             *pending = Some(p);
             return None;
@@ -476,8 +865,48 @@ impl Session {
             .tab(&p.id)
             .filter(|t| t.url == p.url && scope.allows(t))
         else {
-            return fail("Tab changed or access revoked");
+            return fail(p, "Tab changed or access revoked");
         };
+        if let Query::Act(_, Action::MoveTab { folder }) = &p.request.query {
+            if *scope != Scope::Workspace {
+                return fail(p, "Sharing changed");
+            }
+            let resolved = match folder.as_deref() {
+                None => None,
+                Some(spec)
+                    if spec.eq_ignore_ascii_case("none")
+                        || spec.eq_ignore_ascii_case("unfiled") =>
+                {
+                    None
+                }
+                Some(spec) => match resolve_folder(store, spec) {
+                    Ok(fid) => Some(fid),
+                    Err(reason) => return fail(p, &reason),
+                },
+            };
+            if matches!(p.stage, Stage::Ready) {
+                let id = p.id.clone();
+                return Some(Dispatch::MoveTab(id, resolved, p));
+            }
+            *pending = Some(p);
+            return None;
+        }
+        if matches!(p.request.query, Query::Act(_, Action::CloseTab)) {
+            if matches!(p.stage, Stage::Ready) {
+                let id = p.id.clone();
+                return Some(Dispatch::CloseTab(id, p));
+            }
+            *pending = Some(p);
+            return None;
+        }
+        if matches!(p.request.query, Query::Act(_, Action::ActivateTab)) {
+            if matches!(p.stage, Stage::Ready) {
+                let id = p.id.clone();
+                return Some(Dispatch::ActivateTab(id, p));
+            }
+            *pending = Some(p);
+            return None;
+        }
         // Never load a page just to enumerate tabs, or before an action is approved.
         // Wait for the first navigation, but do not replay an action after a redirect.
         if matches!(p.stage, Stage::Confirm(_)) {
@@ -487,10 +916,10 @@ impl Session {
         let live_tab = live.get(&p.id);
         if matches!(p.stage, Stage::Ready | Stage::Loading) {
             if live_tab.is_none() && !access.control {
-                return fail("Tab asleep. Open it or enable control for automatic wake.");
+                return fail(p, "Tab asleep. Open it or enable control for automatic wake.");
             }
             if live_tab.is_none() && matches!(p.stage, Stage::Loading) {
-                return fail("Tab closed or could not wake. Inspect again.");
+                return fail(p, "Tab closed or could not wake. Inspect again.");
             }
             if live_tab.is_none_or(|l| l.browser.is_none() || l.runtime.is_loading) {
                 let wake = live_tab.is_none().then(|| Dispatch::Wake(p.id.clone()));
@@ -500,49 +929,71 @@ impl Session {
             }
         }
         let Some(browser) = live_tab.and_then(|l| l.browser.as_ref()) else {
-            return fail("Tab closed or asleep. Inspect again.");
+            return fail(p, "Tab closed or asleep. Inspect again.");
         };
         if !browser
             .main_frame()
             .is_some_and(|f| CefString::from(&f.url()).to_string() == p.url)
         {
-            return fail("Page changed. Refresh the tab list.");
+            return fail(p, "Page changed. Refresh the tab list.");
         }
         let mut dispatch = None;
         match &p.stage {
-            Stage::Confirm(_) | Stage::Renderer => (),
+            Stage::Confirm(_) | Stage::Renderer | Stage::ScreenshotStarting => (),
             Stage::NativeInput(browser_id) => {
                 if browser.identifier() != *browser_id || browser.is_loading() != 0 {
-                    return fail("Page changed before input. Inspect again.");
+                    return fail(p, "Page changed before input. Inspect again.");
                 }
                 return Some(Dispatch::Input(browser.clone(), p));
             }
-            Stage::Screenshot(rx, _registration) => match rx.try_recv() {
+            Stage::Screenshot {
+                rx,
+                restore_hidden,
+                viewport,
+                ..
+            } => match rx.try_recv() {
                 Ok(Some(data)) if data.len() < 30 * 1024 * 1024 => {
-                    let _ = p
-                        .request
-                        .reply
-                        .send(json!({"id":tab.id,"url":p.url,"png":data}));
-                    return None;
+                    let restore = restore_hidden.then(|| Dispatch::RestoreHidden(p.id.clone()));
+                    let mut reply = json!({
+                        "id": tab.id,
+                        "url": p.url,
+                        "png": data,
+                        "viewport": {"width": viewport.0, "height": viewport.1},
+                    });
+                    if let Some((iw, ih)) = png_dimensions_from_b64(&data) {
+                        reply["image"] = json!({"width": iw, "height": ih});
+                    }
+                    let _ = p.request.reply.send(reply);
+                    return restore;
                 }
                 Err(TryRecvError::Empty) => (),
-                _ => return fail("Viewport unavailable or too large. Open the tab and retry."),
+                _ => {
+                    return fail(
+                        p,
+                        "Viewport unavailable or too large. Open the tab and retry.",
+                    );
+                }
             },
             Stage::Ready | Stage::Loading => match &p.request.query {
                 Query::Screenshot(_) => {
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    let Some(reg) = assistant::capture_viewport(
-                        browser,
-                        Box::new(move |data| {
-                            let _ = tx.send(data);
-                        }),
-                    ) else {
-                        return fail("Could not start viewport capture");
-                    };
-                    p.stage = Stage::Screenshot(rx, reg);
+                    p.stage = Stage::ScreenshotStarting;
+                    dispatch = Some(Dispatch::StartScreenshot(
+                        p.id.clone(),
+                        p.key.clone(),
+                        browser.clone(),
+                    ));
                 }
                 Query::Act(_, Action::Navigate { .. } | Action::Reload) => {
                     return Some(Dispatch::Navigate(browser.clone(), p));
+                }
+                Query::Act(_, Action::ClickAt { .. }) => {
+                    return Some(Dispatch::Input(browser.clone(), p));
+                }
+                Query::Act(
+                    _,
+                    Action::Insert { target, .. } | Action::Press { target, .. },
+                ) if matches!(target.as_deref(), None | Some("@active")) => {
+                    return Some(Dispatch::Input(browser.clone(), p));
                 }
                 q => {
                     let payload = match q {
@@ -556,7 +1007,14 @@ impl Session {
                         // Do not send key or text content to the renderer for the focus check.
                         Query::Act(
                             _,
-                            Action::Insert { target, .. } | Action::Press { target, .. },
+                            Action::Insert {
+                                target: Some(target),
+                                ..
+                            }
+                            | Action::Press {
+                                target: Some(target),
+                                ..
+                            },
                         ) => Some(json!({
                             "url":p.url, "action":{"kind":"focus", "target":target,
                             "editable": matches!(q, Query::Act(_, Action::Insert {..}))}
@@ -567,6 +1025,7 @@ impl Session {
                     p.stage = Stage::Renderer;
                     dispatch = Some(Dispatch::Renderer(
                         browser.clone(),
+                        p.id.clone(),
                         p.key.clone(),
                         payload.map(|v| v.to_string()),
                     ));
@@ -757,7 +1216,11 @@ impl BrowserController {
                     }
                     Access::default()
                 } else {
-                    access
+                    let mut granted = access;
+                    if granted.auto_approve {
+                        granted.control = true;
+                    }
+                    granted
                 };
                 s.last_command = None;
                 s.elements.clear();
@@ -944,30 +1407,148 @@ impl BrowserController {
             }
             true
         });
+        let expired_bg = terminals.drain_expired_bg_awake(now);
         let again = !terminals.sessions.is_empty();
         terminals.ticking = again;
         if dirty {
             ctrl.schedule_persist_locked();
         }
         drop(ctrl);
+        for tab_id in expired_bg {
+            Self::restore_background_tab_on_ui(this, &tab_id);
+        }
         for (browser, event) in events {
             emit(&browser, event);
         }
         for capture in captures {
             match capture {
-                Dispatch::Open(folder, p) => {
-                    let tab = {
+                Dispatch::Open(folder, activate, p) => {
+                    let (tab, folder_name) = {
                         let mut ctrl = this.lock().unwrap();
-                        let tab = ctrl.store.create_tab(Some(p.url), folder, false);
+                        let tab = ctrl.store.create_tab(Some(p.url), folder, activate);
+                        let folder_name = tab
+                            .folder_id
+                            .as_deref()
+                            .filter(|fid| ctrl.store.folder(fid).is_some())
+                            .map(|fid| folder_path(&ctrl.store, fid));
                         ctrl.schedule_persist_locked();
-                        tab
+                        (tab, folder_name)
                     };
-                    Self::spawn_background_tab_on_ui(this, &tab.id);
+                    if activate {
+                        Self::show_or_spawn_tab_on_ui(this, &tab.id, true);
+                    } else {
+                        Self::spawn_background_tab_on_ui(this, &tab.id);
+                    }
                     Self::sync_ui_on_ui(this, false);
-                    let _ = p
-                        .request
-                        .reply
-                        .send(json!({"id":tab.id,"url":tab.url,"requested":true}));
+                    let _ = p.request.reply.send(json!({
+                        "id": tab.id,
+                        "url": tab.url,
+                        "folder_id": tab.folder_id,
+                        "folder": folder_name,
+                        "requested": true
+                    }));
+                }
+                Dispatch::MoveTab(tab_id, folder, p) => {
+                    let (ok, folder_name) = {
+                        let mut ctrl = this.lock().unwrap();
+                        let ok = ctrl.store.move_tab(&tab_id, folder.clone(), None);
+                        let folder_name = folder
+                            .as_deref()
+                            .filter(|fid| ctrl.store.folder(fid).is_some())
+                            .map(|fid| folder_path(&ctrl.store, fid));
+                        if ok {
+                            ctrl.schedule_persist_locked();
+                        }
+                        (ok, folder_name)
+                    };
+                    if ok {
+                        Self::sync_ui_on_ui(this, false);
+                        let _ = p.request.reply.send(json!({
+                            "id": tab_id,
+                            "folder_id": folder,
+                            "folder": folder_name,
+                            "ok": true
+                        }));
+                    } else {
+                        let _ = p
+                            .request
+                            .reply
+                            .send(json!({"error":"Could not move tab."}));
+                    }
+                }
+                Dispatch::CloseTab(tab_id, p) => {
+                    let (is_pip_tab, was_visible) = {
+                        let ctrl = this.lock().unwrap();
+                        let is_pip = ctrl
+                            .pip
+                            .as_ref()
+                            .is_some_and(|pip| pip.tab_id.as_str() == tab_id.as_str());
+                        let visible = ctrl.visible_tab_id.as_deref() == Some(tab_id.as_str());
+                        (is_pip, visible)
+                    };
+                    if is_pip_tab {
+                        Self::exit_pip_on_ui(this, false);
+                    }
+                    let (closed, new_active) = {
+                        let mut ctrl = this.lock().unwrap();
+                        let res = ctrl.store.close_tab(&tab_id);
+                        ctrl.terminals.bg_keep_awake.remove(&tab_id);
+                        let closed = res.closed_tab.is_some();
+                        if closed {
+                            ctrl.schedule_persist_locked();
+                        }
+                        (closed, res.new_active_tab_id)
+                    };
+                    if closed {
+                        Self::destroy_live_tabs_on_ui(this, std::slice::from_ref(&tab_id));
+                        if was_visible && let Some(active_id) = new_active {
+                            Self::show_or_spawn_tab_on_ui(this, &active_id, true);
+                        }
+                        Self::sync_ui_on_ui(this, false);
+                        let _ = p.request.reply.send(json!({"id": tab_id, "closed": true}));
+                    } else {
+                        let _ = p
+                            .request
+                            .reply
+                            .send(json!({"error":"Could not close tab."}));
+                    }
+                }
+                Dispatch::ActivateTab(tab_id, p) => {
+                    let ok = {
+                        let mut ctrl = this.lock().unwrap();
+                        let ok = ctrl.store.activate_tab(&tab_id);
+                        if ok {
+                            ctrl.schedule_persist_locked();
+                        }
+                        ok
+                    };
+                    if ok {
+                        Self::show_or_spawn_tab_on_ui(this, &tab_id, true);
+                        Self::sync_ui_on_ui(this, false);
+                        let _ = p.request.reply.send(json!({"id": tab_id, "activated": true}));
+                    } else {
+                        let _ = p
+                            .request
+                            .reply
+                            .send(json!({"error":"Could not activate tab."}));
+                    }
+                }
+                Dispatch::CreateFolder(name, parent, p) => {
+                    let (folder, path) = {
+                        let mut ctrl = this.lock().unwrap();
+                        let folder = ctrl.store.create_folder(name, None, parent);
+                        let path = folder_path(&ctrl.store, &folder.id);
+                        ctrl.schedule_persist_locked();
+                        (folder, path)
+                    };
+                    Self::sync_ui_on_ui(this, false);
+                    let _ = p.request.reply.send(json!({
+                        "id": folder.id,
+                        "name": folder.name,
+                        "parent_id": folder.parent_id,
+                        "path": path,
+                        "ok": true
+                    }));
                 }
                 Dispatch::Wake(id) => {
                     Self::spawn_background_tab_on_ui(this, &id);
@@ -977,6 +1558,11 @@ impl BrowserController {
                     let Query::Act(_, action) = &p.request.query else {
                         continue;
                     };
+                    let _ = Self::prepare_background_tab_on_ui(
+                        this,
+                        &p.id,
+                        Duration::from_millis(1200),
+                    );
                     let response = if input::dispatch(&browser, action).is_some() {
                         json!({"id":p.id,"url":p.url,"requested":true})
                     } else {
@@ -984,12 +1570,66 @@ impl BrowserController {
                     };
                     let _ = p.request.reply.send(response);
                 }
-                Dispatch::Renderer(browser, key, payload) => send_renderer_request(
-                    &browser,
-                    MSG_ASSISTANT_EXTRACT_CONTEXT,
-                    Some(&key),
-                    payload.as_deref(),
-                ),
+                Dispatch::Renderer(browser, tab_id, key, payload) => {
+                    let _ = Self::prepare_background_tab_on_ui(
+                        this,
+                        &tab_id,
+                        Duration::from_millis(1500),
+                    );
+                    send_renderer_request(
+                        &browser,
+                        MSG_ASSISTANT_EXTRACT_CONTEXT,
+                        Some(&key),
+                        payload.as_deref(),
+                    );
+                }
+                Dispatch::StartScreenshot(tab_id, key, browser) => {
+                    let (was_bg, viewport) =
+                        Self::prepare_background_tab_on_ui(this, &tab_id, Duration::ZERO);
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let reg = assistant::capture_viewport(
+                        &browser,
+                        Box::new(move |data| {
+                            let _ = tx.send(data);
+                        }),
+                    );
+                    let mut should_restore = false;
+                    {
+                        let mut ctrl = this.lock().unwrap();
+                        let mut matched = false;
+                        for session in ctrl.terminals.sessions.values_mut() {
+                            if session.pending.as_ref().is_some_and(|p| p.key == key) {
+                                matched = true;
+                                if let Some(registration) = reg {
+                                    if let Some(p) = session.pending.as_mut() {
+                                        p.stage = Stage::Screenshot {
+                                            rx,
+                                            _registration: registration,
+                                            restore_hidden: was_bg,
+                                            viewport,
+                                        };
+                                    }
+                                } else if let Some(p) = session.pending.take() {
+                                    let _ = p
+                                        .request
+                                        .reply
+                                        .send(json!({"error":"Could not start viewport capture"}));
+                                    should_restore = was_bg;
+                                }
+                                break;
+                            }
+                        }
+                        if !matched && was_bg {
+                            should_restore = true;
+                        }
+                    }
+                    if should_restore {
+                        Self::restore_background_tab_on_ui(this, &tab_id);
+                    }
+                }
+                Dispatch::RestoreHidden(tab_id) => {
+                    Self::restore_background_tab_on_ui(this, &tab_id);
+                }
                 Dispatch::Navigate(browser, p) => {
                     let Some(frame) = browser.main_frame() else {
                         continue;
@@ -997,6 +1637,11 @@ impl BrowserController {
                     if CefString::from(&frame.url()).to_string() != p.url {
                         continue;
                     }
+                    let _ = Self::prepare_background_tab_on_ui(
+                        this,
+                        &p.id,
+                        Duration::from_secs(4),
+                    );
                     match p.request.query {
                         Query::Act(_, Action::Navigate { url }) => {
                             frame.load_url(Some(&CefString::from(url.as_str())))
@@ -1060,22 +1705,50 @@ mod tests {
 
     #[test]
     fn opening_tabs_and_typing_are_scoped_control_actions() {
+        let mut store = WorkspaceStore::new_default();
+        let work = store.create_folder("Work".into(), None, None);
+        let docs = store.create_folder("Docs".into(), None, Some(work.id.clone()));
         let control = Access {
             control: true,
             ..Default::default()
         };
-        let open = |url: &str| Query::Act(None, Action::NewTab { url: url.into() });
-        assert!(Scope::Off.new_tab_folder().is_err());
+        let open = |url: &str| {
+            Query::Act(
+                None,
+                Action::NewTab {
+                    url: url.into(),
+                    folder: None,
+                    activate: false,
+                },
+            )
+        };
+        assert!(Scope::Off.resolve_new_tab_folder(&store, None).is_err());
         assert!(
             Scope::Page("tab".into(), "https://example.com".into())
-                .new_tab_folder()
+                .resolve_new_tab_folder(&store, None)
                 .is_err()
         );
         assert_eq!(
-            Scope::Folder(Some("work".into())).new_tab_folder(),
-            Ok(Some("work".into()))
+            Scope::Folder(Some(work.id.clone())).resolve_new_tab_folder(&store, None),
+            Ok(Some(work.id.clone()))
         );
-        assert_eq!(Scope::Workspace.new_tab_folder(), Ok(None));
+        assert!(
+            Scope::Folder(Some(work.id.clone()))
+                .resolve_new_tab_folder(&store, Some("Docs"))
+                .is_err()
+        );
+        assert_eq!(
+            Scope::Workspace.resolve_new_tab_folder(&store, None),
+            Ok(None)
+        );
+        assert_eq!(
+            Scope::Workspace.resolve_new_tab_folder(&store, Some("work/docs")),
+            Ok(Some(docs.id.clone()))
+        );
+        assert_eq!(
+            Scope::Workspace.resolve_new_tab_folder(&store, Some("Docs")),
+            Ok(Some(docs.id.clone()))
+        );
         for url in [
             "file:///tmp",
             "rowser://terminal/",
@@ -1090,16 +1763,32 @@ mod tests {
             open("https://docs.new/"),
             Query::Act(
                 None,
+                Action::ClickAt {
+                    x: 100,
+                    y: 200,
+                    button: None,
+                    clicks: None,
+                },
+            ),
+            Query::Act(
+                None,
                 Action::Press {
-                    target: "r".into(),
+                    target: Some("r".into()),
                     key: "Mod+B".into(),
                 },
             ),
             Query::Act(
                 None,
                 Action::Insert {
-                    target: "r".into(),
+                    target: None,
                     text: "Hello".into(),
+                },
+            ),
+            Query::Act(
+                None,
+                Action::CreateFolder {
+                    name: "Demos".into(),
+                    parent: None,
                 },
             ),
         ] {
@@ -1111,7 +1800,7 @@ mod tests {
                 .check(&Query::Act(
                     None,
                     Action::Insert {
-                        target: "r".into(),
+                        target: Some("r".into()),
                         text: "a".repeat(16001)
                     }
                 ))
@@ -1124,6 +1813,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let pairing = Pairing::restore(temp.path(), "shell", "local");
         let mut store = WorkspaceStore::new_default();
+        let demos = store.create_folder("Demos".into(), None, None);
         let web = store.create_tab(Some("https://example.com/".into()), None, false);
         let live = HashMap::new();
         let request = |query, stage| {
@@ -1151,6 +1841,7 @@ mod tests {
                 Access {
                     control,
                     screenshots: false,
+                    auto_approve: false,
                 },
                 &pairing,
                 &store,
@@ -1176,6 +1867,8 @@ mod tests {
                 None,
                 Action::NewTab {
                     url: web.url.clone(),
+                    folder: Some("Demos".into()),
+                    activate: false,
                 },
             ),
             Stage::Confirm("Open".into()),
@@ -1184,7 +1877,7 @@ mod tests {
         p.as_mut().unwrap().stage = Stage::Ready;
         assert!(matches!(
             poll(&mut p, &Scope::Workspace, true),
-            Some(Dispatch::Open(None, _))
+            Some(Dispatch::Open(Some(ref fid), false, _)) if fid == &demos.id
         ));
         assert!(p.is_none());
         let (mut p, _) = request(Query::Read(None), Stage::Ready);

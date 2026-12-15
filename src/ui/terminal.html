@@ -63,7 +63,8 @@
     <p>All programs in this shell can read shared pages and inspect controls. Choose optional permissions, then select a scope below.</p>
     <label><input type="checkbox" id="screenshots"> Capture viewport screenshots</label>
     <label><input type="checkbox" id="control"> Allow scrolling, waking tabs and requesting actions</label>
-    <p>Reading a sleeping tab with control on loads it in the background. New tabs, clicks, typing, keys, reloads and navigation require approval. Actions can submit forms or change data.</p>
+    <label><input type="checkbox" id="autoApprove"> Auto-approve actions (skip Allow once prompts)</label>
+    <p>Reading a sleeping tab with control on loads it in the background. Unless auto-approve is enabled, new tabs, clicks, typing, keys, folder moves, reloads and navigation require approval.</p>
     <strong hidden id="shareLabel">Connect and share:</strong>
     <button id="page" hidden>Last web tab: <bdi></bdi><small></small></button>
     <button id="folder">This folder</button>

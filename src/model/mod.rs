@@ -172,6 +172,9 @@ pub struct WorkspaceState {
     /// Model per assistant engine; missing/empty = the engine's default.
     #[serde(default)]
     pub assistant_models: std::collections::BTreeMap<String, String>,
+    /// Skip per-action "Allow once" confirmation banners for embedded terminal/Herdr agents.
+    #[serde(default)]
+    pub agent_auto_approve: bool,
 }
 
 impl Default for WorkspaceState {
@@ -190,6 +193,7 @@ impl Default for WorkspaceState {
             pip_size: DEFAULT_PIP_SIZE.to_string(),
             assistant_provider: default_assistant_provider(),
             assistant_models: Default::default(),
+            agent_auto_approve: false,
         }
     }
 }
@@ -262,6 +266,8 @@ pub struct WorkspaceSnapshot {
     pub skin: String,
     pub search_engine_template: String,
     pub auto_pip: bool,
+    #[serde(default)]
+    pub agent_auto_approve: bool,
     pub pip: PipState,
     /// Pending camera/microphone request for the active tab, if any.
     #[serde(default)]
@@ -381,6 +387,7 @@ pub enum UiCommand {
     },
     SuspendInactiveTabs,
     ToggleAutoPip,
+    ToggleAgentAutoApprove,
     EnterPip {
         #[serde(default)]
         tab_id: Option<String>,

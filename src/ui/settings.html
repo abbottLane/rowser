@@ -509,7 +509,29 @@
       </div>
     </section>
 
-    <!-- 4. Performance & Memory -->
+    <!-- 4. Embedded Agents & Terminal -->
+    <section class="panel">
+      <div class="panel-head">
+        <span class="panel-title">Embedded Agents &amp; Terminal</span>
+        <span class="panel-tag">Herdr · Pi · Shell CLI</span>
+      </div>
+      <div class="panel-body">
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-label">Auto-Approve Agent Actions</span>
+            <span class="setting-desc">Skip per-action "Allow once" confirmation prompts when control permission is enabled for a terminal or linked Herdr workspace.</span>
+          </div>
+          <div class="setting-control">
+            <button type="button" class="toggle-btn cyber-btn" id="btn-agent-auto-approve">
+              <span class="cyber-led" id="agent-auto-approve-led"></span>
+              <span id="agent-auto-approve-text">OFF</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. Performance & Memory -->
     <section class="panel">
       <div class="panel-head">
         <span class="panel-title">Performance &amp; Memory</span>
@@ -635,6 +657,7 @@
         skin: "neon-deck",
         search_engine_template: "https://duckduckgo.com/?q={}",
         auto_pip: true,
+        agent_auto_approve: false,
         pip: { corner: "bottom-right", size: "md" }
       };
 
@@ -646,6 +669,9 @@
       const elAutoPipBtn = document.getElementById("btn-auto-pip");
       const elAutoPipLed = document.getElementById("auto-pip-led");
       const elAutoPipText = document.getElementById("auto-pip-text");
+      const elAgentAutoBtn = document.getElementById("btn-agent-auto-approve");
+      const elAgentAutoLed = document.getElementById("agent-auto-approve-led");
+      const elAgentAutoText = document.getElementById("agent-auto-approve-text");
       const elCornerGroup = document.getElementById("pip-corner-group");
       const elSizeGroup = document.getElementById("pip-size-group");
       const elSearchPresets = document.getElementById("search-presets");
@@ -723,6 +749,12 @@
           elSearchInput.value = curTpl;
         }
 
+        // 4b. Embedded Agents
+        const agentAuto = Boolean(state.agent_auto_approve);
+        elAgentAutoBtn.classList.toggle("on", agentAuto);
+        elAgentAutoText.textContent = agentAuto ? "ON" : "OFF";
+        elAgentAutoLed.style.opacity = agentAuto ? "1" : "0.22";
+
         // 5. Memory stats
         const total = state.tabs.length;
         const loadedBg = state.tabs.reduce((acc, t) => {
@@ -764,6 +796,7 @@
 
       elToggleSidebar.addEventListener("click", () => sendCmd({ type: "toggle_sidebar" }));
       elAutoPipBtn.addEventListener("click", () => sendCmd({ type: "toggle_auto_pip" }));
+      elAgentAutoBtn.addEventListener("click", () => sendCmd({ type: "toggle_agent_auto_approve" }));
 
       elCornerGroup.addEventListener("click", (e) => {
         const btn = e.target.closest("[data-pip-corner]");
@@ -820,6 +853,7 @@
           skin: snapshot.skin || "neon-deck",
           search_engine_template: snapshot.search_engine_template || "https://duckduckgo.com/?q={}",
           auto_pip: snapshot.auto_pip !== false,
+          agent_auto_approve: Boolean(snapshot.agent_auto_approve),
           pip: snapshot.pip || { corner: "bottom-right", size: "md" }
         };
         render();

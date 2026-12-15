@@ -868,6 +868,12 @@ impl WorkspaceStore {
         self.state.auto_pip
     }
 
+    /// Toggles skipping per-action approval prompts for embedded terminal/Herdr agents.
+    pub fn toggle_agent_auto_approve(&mut self) -> bool {
+        self.state.agent_auto_approve = !self.state.agent_auto_approve;
+        self.state.agent_auto_approve
+    }
+
     /// Sets the preferred Window-in-Window corner if supported.
     pub fn set_pip_corner(&mut self, corner: String) -> bool {
         let trimmed = corner.trim();
@@ -957,6 +963,7 @@ impl WorkspaceStore {
             skin: self.state.skin.clone(),
             search_engine_template: self.state.search_engine_template.clone(),
             auto_pip: self.state.auto_pip,
+            agent_auto_approve: self.state.agent_auto_approve,
             pip,
             permission_prompt: None,
             github: crate::github::GithubSummary::default(),

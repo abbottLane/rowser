@@ -53,29 +53,33 @@ Switching tabs or sleeping background pages leaves jobs running. Closing a termi
 
 ```sh
 rowser status          # test the live connection, even when sharing is off
-rowser tabs            # JSON: shared HTTP(S) tab IDs, titles, URLs and load state
+rowser tabs            # JSON: shared HTTP(S) tab IDs, titles, URLs, folders and load state
 rowser recent          # shared open tabs viewed this run, most recent first
+rowser folders         # JSON: shared sidebar folders (id, name, path, parent_id)
 rowser selection       # selected text in the last web tab (up to 16k characters)
 rowser read tab_abc    # selection and page text (up to 64k characters) for a shared ID
 ```
 
 ```sh
-rowser snapshot                  # visible text, scroll state and up to 120 controls with refs
-rowser screenshot --output view.png  # new file only; viewport, not the desktop
+rowser snapshot                           # visible text, scroll state and up to 120 controls with refs
+rowser screenshot --output view.png       # new file only; viewport (works on background tabs too)
 rowser scroll down 600
-rowser fill @abc123-1 'Example'   # substitute a ref from the latest snapshot
+rowser fill @abc123-1 'Example'           # substitute a ref from the latest snapshot
 rowser click @abc123-2
-rowser new-tab https://docs.new/     # returns a background tab ID
-rowser snapshot tab_abc              # use that ID, including after redirects
-rowser insert @abc123-1 'Hello' tab_abc  # insert at caret; fill replaces instead
-rowser press @abc123-1 Mod+B tab_abc     # Cmd on macOS, Control on Linux
+rowser click-at 520 340 tab_abc           # CSS viewport click (use with screenshot for canvas apps)
+rowser new-tab https://docs.new/ --folder Work  # returns a background tab ID (folder optional)
+rowser move-tab tab_abc --folder Work     # move a shared tab into a folder (or 'unfiled')
+rowser create-folder Research             # create a folder (optional --parent)
+rowser snapshot tab_abc                   # use that ID, including after redirects
+rowser insert @abc123-1 'Hello' tab_abc   # insert at caret (or @active after click-at)
+rowser press @abc123-1 Mod+B tab_abc      # Cmd on macOS, Control on Linux (or @active)
 rowser navigate https://example.com/
 rowser reload
 ```
 
 Use `rowser help` for optional tab IDs. Omit the ID to use the single shared page or the most recently viewed open tab in scope. With control on, requesting a sleeping shared tab loads it in the background. Listing tabs alone never wakes them. If it redirects, check the new URL and take another snapshot. Reads and snapshots include accessible same-origin frames (up to 24 documents), not cross-origin frames. Nested controls have a `frame` path and use the same @refs. After opening a dropdown, take a fresh snapshot: menu items and listbox options take priority over background controls. Scrolling a fixed-height app targets the scrollable panel under the center of the viewport. References expire after another snapshot of that page or navigation. Click, fill, insert, press, new-tab, navigate and reload require **Allow once** in the terminal; scroll and automatic wake need control permission but no separate confirmation. New tabs require folder or all-tabs sharing and don't change the active tab. Use the returned ID explicitly. Requests for navigation and native input are not proof of success: check the tab list, snapshot or screenshot before retrying. Don't send secrets. `insert` takes up to 16,000 characters; `press` accepts Enter, Tab, Escape, Space, arrows, Home, End, Backspace, Delete, Shift variants and Mod+A/B/I/U/Z or Mod+Shift+Z. No OS-wide keys or clipboard commands. The bridge accepts fixed commands, not scripts.
 
-**Connection check:** The footer reports the last request, not just the sharing scope. Run `rowser status` in the agent's shell. A persistent Herdr or tmux server can retain a previous terminal's environment. For CLI-only agents start a fresh Rowser shell (or `herdr --no-session`). Do not copy grants between shells.
+**Connection check:** The footer reports the last request, not just the sharing scope. Run `rowser status` in the agent's shell. Inside a linked Herdr workspace, both Pi and the `rowser` CLI (installed to `~/.local/bin/rowser` by `./scripts/install-desktop.sh`) resolve the live workspace link automatically even across Rowser restarts. Do not copy grants between shells.
 
 ### Native Pi tools and persistent panes
 

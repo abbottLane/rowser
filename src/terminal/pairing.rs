@@ -329,16 +329,20 @@ mod tests {
                 }
                 (2, Query::Recent) => json!([{"id":"sample"}]),
                 (3, Query::Screenshot(Some(id))) if id == "sample" => json!({"png":"iVBORw0KGgo="}),
-                (4, Query::Act(None, Action::NewTab { url })) if url == "https://docs.new/" => {
+                (4, Query::Act(None, Action::NewTab { url, .. })) if url == "https://docs.new/" => {
                     json!({"error":"Action declined"})
                 }
                 (5, Query::Act(Some(id), Action::Insert { target, text }))
-                    if id == "sample" && target == "@abcd123456-1" && text == "Testing 🦀" =>
+                    if id == "sample"
+                        && target.as_deref() == Some("@abcd123456-1")
+                        && text == "Testing 🦀" =>
                 {
                     json!({"error":"Action declined"})
                 }
                 (6, Query::Act(Some(id), Action::Press { target, key }))
-                    if id == "sample" && target == "@abcd123456-1" && key == "Mod+B" =>
+                    if id == "sample"
+                        && target.as_deref() == Some("@abcd123456-1")
+                        && key == "Mod+B" =>
                 {
                     json!({"error":"Action declined"})
                 }
