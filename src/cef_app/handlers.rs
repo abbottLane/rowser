@@ -30,12 +30,13 @@ fn is_safe_http_url(url: &str) -> bool {
             .is_some_and(|authority| !authority.is_empty() && !authority.contains('@'))
 }
 
+fn is_blank_popup(url: &str) -> bool {
+    let url = url.trim();
+    url.is_empty() || url.eq_ignore_ascii_case("about:blank")
+}
+
 fn is_safe_popup_url_from_web(url: &str) -> bool {
-    let trimmed = url.trim();
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("about:blank") {
-        return true;
-    }
-    is_safe_http_url(trimmed)
+    is_blank_popup(url) || is_safe_http_url(url.trim())
 }
 
 fn is_secure_display_origin(origin: &str) -> bool {
@@ -835,7 +836,6 @@ wrap_life_span_handler! {
                 || popup_features.is_some_and(|pf| {
                     pf.is_popup != 0 || pf.width_set != 0 || pf.height_set != 0
                 });
-            let is_auth_flow = is_oauth_or_auth_url(&url);
             let js_access_allowed = no_javascript_access.as_deref().copied().unwrap_or(0) == 0;
             // window.open(url, "name") targets a specific scripted window; target="_blank" links
             // and window.open(url) arrive unnamed.
@@ -843,12 +843,7 @@ wrap_life_span_handler! {
                 .map(|n| n.to_string())
                 .is_some_and(|n| !n.is_empty() && n != "_blank");
 
-            // Preserve real linked popup windows (with window.opener intact!) for OAuth,
-            // Google Sign-In (GSI), SSO, checkout popups, and explicit JS window.open popups.
-            // Unnamed new-tab navigations to an auth page (e.g. Google's target="_blank"
-            // "Sign in" link with continue=calendar.google.com) open as a Rowser tab instead,
-            // so the post-login page lands in the main window rather than a stray popup.
-            if wants_popup_window || (js_access_allowed && is_auth_flow && named_target) {
+            if needs_native_popup(&url, wants_popup_window, js_access_allowed, named_target) {
                 if let Some(client_slot) = client {
                     *client_slot = Some(PopupBrowserClient::new());
                 }
@@ -856,15 +851,8 @@ wrap_life_span_handler! {
             }
 
             // Convert regular target="_blank" navigation links into Rowser tabs in the same folder.
-            if !url.is_empty() {
-                BrowserController::post_open_popup_as_tab(
-                    &self.controller,
-                    self.tab_id.clone(),
-                    url,
-                );
-                return 1;
-            }
-            0
+            BrowserController::post_open_popup_as_tab(&self.controller, self.tab_id.clone(), url);
+            1
         }
 
         fn do_close(&self, browser: Option<&mut Browser>) -> ::std::os::raw::c_int {
@@ -1169,6 +1157,13 @@ fn url_origin(url: &str) -> String {
     }
 }
 
+fn needs_native_popup(url: &str, explicit: bool, js_access: bool, named: bool) -> bool {
+    // Drive and other apps open a blank window synchronously, then navigate it
+    // after an async operation. Replacing it with a tab loses the WindowProxy.
+    // Keep named auth windows linked too, but open ordinary sign-in links as tabs.
+    explicit || is_blank_popup(url) || (js_access && named && is_oauth_or_auth_url(url))
+}
+
 fn is_oauth_or_auth_url(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     const PATTERNS: &[&str] = &[
@@ -1299,6 +1294,21 @@ mod shortcut_tests {
         assert_eq!(match_global_shortcut(&key_event(0x57, p), true), None);
         assert_eq!(match_global_shortcut(&key_event(0x52, p), true), None);
         assert_eq!(match_global_shortcut(&key_event(0x4C, p), true), None);
+    }
+
+    #[test]
+    fn delayed_popup_navigation_keeps_the_original_window() {
+        use super::needs_native_popup;
+        for url in ["", "about:blank", " ABOUT:BLANK "] {
+            assert!(needs_native_popup(url, false, true, false));
+        }
+        let docs = "https://docs.google.com/document/";
+        assert!(!needs_native_popup(docs, false, true, false));
+        assert!(needs_native_popup(docs, true, true, false));
+        let login = "https://accounts.google.com/";
+        assert!(needs_native_popup(login, false, true, true));
+        assert!(!needs_native_popup(login, false, true, false));
+        assert!(!needs_native_popup(login, false, false, true));
     }
 
     #[test]
