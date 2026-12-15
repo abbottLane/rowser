@@ -28,7 +28,7 @@
 - **In-Process DevTools & Hardened Sandbox**: Right-click **Inspect** or press `F12` / `Ctrl+Shift+I` to open Chromium DevTools in-process (plus opt-in loopback remote inspector via `--devtools`). Runs with the Linux Chromium sandbox enabled, strict `rowser://` CSP & IPC boundaries, and toolbar permission prompts for camera, microphone, and screen sharing (including a native macOS `getDisplayMedia` screen/window source picker).
 
 ### Workspace, Folders & App Pins
-- **Persistent Left-Side Nested Tab Folders**: Unlimited nested folders with custom color accents, drag-and-drop reordering, inline creation & double-click renaming, custom tab titles, live filter/search, undo-close (`Ctrl+Shift+T`), collapsible sidebar (`Ctrl+B`), and one-click background tab hibernation (`⚡ SLEEP`).
+- **Persistent Left-Side Nested Tab Folders**: Unlimited nested folders with custom color accents, drag-and-drop reordering, inline creation & double-click renaming, custom tab titles, live filter/search, undo-close (`Ctrl+Shift+T`), collapsible sidebar (`Ctrl+Shift+B`), and one-click background tab hibernation (`⚡ SLEEP`).
 - **Permanent Built-In App Pins**: Instant top-of-sidebar pins for **GitHub PRs** (`Ctrl+1`) and your **Main Terminal** (`Ctrl+2`) alongside user-pinned tabs.
 - **Crash-Safe Persistence**: Atomic `workspace.json` + `.bak` writes on a coalesced background worker thread with lazy tab restoration.
 
@@ -241,7 +241,8 @@ rowser [--data-dir <PATH>] [--url <URL>] [--devtools] [URL]
 | `Ctrl+W` | `⌘W` | Close active tab |
 | `Ctrl+Shift+T` | `⇧⌘T` | Reopen last closed tab |
 | `Ctrl+L` | `⌘L` | Focus address bar (omnibox) |
-| `Ctrl+B` | `⌘B` | Toggle left sidebar |
+| `Ctrl+B` | `⌘B` | Switch back and forth between the last two viewed tabs, including terminals. On Linux this takes precedence over the shell or tmux binding. |
+| `Ctrl+Shift+B` | `⇧⌘B` | Toggle left sidebar |
 | `Ctrl+Shift+F` | `⇧⌘F` | New folder in sidebar |
 | `Ctrl+Shift+P` | `⇧⌘P` | Toggle Window-in-Window PiP Mini Deck |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | `⌘+` / `⌘-` / `⌘0` | Zoom in / Zoom out / Reset zoom to 100% |
