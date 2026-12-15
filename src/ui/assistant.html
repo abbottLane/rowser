@@ -839,17 +839,18 @@
             }
             const actionsBox = msg.querySelector('.actions');
             (evt.actions || []).forEach((act) => {
+              const willAutoRun = autoAct && act.kind !== 'eval_js';
               const card = document.createElement('div');
               card.className = 'action-card';
               card.innerHTML =
                 '<div style="min-width:0;flex:1"><div class="action-info">' +
                 escapeHtml(act.summary) +
                 '</div><div class="action-status">' +
-                (autoAct ? 'Running…' : 'Ready') +
+                (willAutoRun ? 'Running…' : 'Ready') +
                 '</div></div>' +
-                '<button class="action-btn">' + (autoAct ? '…' : 'RUN') + '</button>';
+                '<button class="action-btn">' + (willAutoRun ? '…' : 'RUN') + '</button>';
               const btn = card.querySelector('.action-btn');
-              if (autoAct) btn.disabled = true;
+              if (willAutoRun) btn.disabled = true;
               btn.addEventListener('click', () => {
                 btn.disabled = true;
                 btn.textContent = '…';

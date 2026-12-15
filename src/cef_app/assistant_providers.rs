@@ -347,11 +347,13 @@ pub struct KeyStore {
 #[cfg(target_os = "macos")]
 const KEYCHAIN_SERVICE: &str = "Rowser Assistant";
 
-/// Keys are pasted by the user; refuse anything that is clearly not a key (and anything
-/// that could break out of the quoted `security -i` command).
+/// Keys are pasted by the user; strictly allowlist URL/API-key safe ASCII characters
+/// (eliminating any quoting/escaping ambiguity for macOS `security -i`).
 pub fn is_plausible_api_key(key: &str) -> bool {
     (8..=512).contains(&key.len())
-        && key.chars().all(|c| c.is_ascii_graphic() && c != '"' && c != '\\' && c != '\'')
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'+' | b'/' | b'='))
 }
 
 impl KeyStore {
@@ -439,7 +441,7 @@ impl KeyStore {
 
     #[cfg(not(target_os = "macos"))]
     pub fn set(&self, provider: Provider, key: &str) -> Result<(), String> {
-        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         if !key.is_empty() && !is_plausible_api_key(key) {
             return Err("That doesn't look like an API key.".into());
         }
@@ -449,16 +451,18 @@ impl KeyStore {
         } else {
             all.insert(provider.id().into(), key.into());
         }
-        let _ = std::fs::create_dir_all(&self.data_dir);
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(self.file())
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.data_dir)
             .map_err(|e| e.to_string())?;
-        f.write_all(serde_json::Value::Object(all).to_string().as_bytes())
-            .map_err(|e| e.to_string())
+        let _ = std::fs::set_permissions(&self.data_dir, std::fs::Permissions::from_mode(0o700));
+        let mut tmp = tempfile::NamedTempFile::new_in(&self.data_dir).map_err(|e| e.to_string())?;
+        tmp.write_all(serde_json::Value::Object(all).to_string().as_bytes())
+            .map_err(|e| e.to_string())?;
+        tmp.as_file().sync_all().map_err(|e| e.to_string())?;
+        tmp.persist(self.file()).map_err(|e| e.to_string())?;
+        Ok(())
     }
 }
 
@@ -497,20 +501,45 @@ pub fn spawn_login(
         return handle;
     };
 
-    // A private `open` on PATH: the CLI's "open the browser" call lands in Rowser.
-    let shim_dir = work_dir.join("login-shim");
-    let urls_file = shim_dir.join("urls.txt");
-    let _ = std::fs::create_dir_all(&shim_dir);
-    let _ = std::fs::write(&urls_file, "");
-    let shim = shim_dir.join("open");
-    let _ = std::fs::write(
-        &shim,
-        "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in https://*|http://*) printf '%s\\n' \"$a\" >> \"$ROWSER_LOGIN_URLS\";; esac; done\n",
-    );
+    // A private 0o700 `open` shim on PATH: the CLI's "open the browser" call lands in Rowser.
+    let _ = work_dir;
+    let mut shim_builder = tempfile::Builder::new();
+    shim_builder.prefix("rowser-login-").rand_bytes(8);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755));
+        shim_builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let Ok(shim_tempdir) = shim_builder.tempdir() else {
+        on_event(event("failed", "Could not create private login shim directory.".into(), None));
+        return handle;
+    };
+    let shim_dir = shim_tempdir.path().to_path_buf();
+    let urls_file = shim_dir.join("urls.txt");
+    {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let _ = opts.open(&urls_file);
+    }
+    let shim = shim_dir.join("open");
+    {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o700);
+        }
+        if let Ok(mut f) = opts.open(&shim) {
+            let _ = f.write_all(
+                b"#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in https://*|http://*) printf '%s\\n' \"$a\" >> \"$ROWSER_LOGIN_URLS\";; esac; done\n",
+            );
+        }
     }
     let mut path = std::ffi::OsString::from(shim_dir.as_os_str());
     path.push(":");
@@ -530,6 +559,7 @@ pub fn spawn_login(
 
     let on_event = Arc::new(on_event);
     thread::spawn(move || {
+        let _shim_tempdir = shim_tempdir;
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(err) => {
@@ -841,9 +871,9 @@ pub fn spawn_cli_turn(
                     "stream-json",
                     "--verbose",
                     "--include-partial-messages",
-                    // Answer-only: it may look at the screenshot file, nothing else.
+                    // Answer-only with zero filesystem/shell tools: screenshots are attached inline.
                     "--tools",
-                    "Read",
+                    "",
                     "--permission-mode",
                     "dontAsk",
                     "--setting-sources",
@@ -856,9 +886,27 @@ pub fn spawn_cli_turn(
                 if let Some(sid) = conversation_id.as_deref().filter(|s| !s.is_empty()) {
                     cmd.arg("--resume").arg(sid);
                 }
+                let content = if let Some(png) = screenshot_path
+                    .as_ref()
+                    .and_then(|p| std::fs::read(p).ok())
+                {
+                    serde_json::json!([
+                        {
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": "image/png",
+                                "data": encode_base64(&png),
+                            }
+                        },
+                        { "type": "text", "text": prompt }
+                    ])
+                } else {
+                    serde_json::Value::String(prompt)
+                };
                 format!(
                     "{}\n",
-                    serde_json::json!({"type": "user", "message": {"role": "user", "content": prompt}})
+                    serde_json::json!({"type": "user", "message": {"role": "user", "content": content}})
                 )
             }
             _ => {
@@ -1100,8 +1148,10 @@ pub fn regional_openai_host(error_message: &str) -> Option<String> {
         .chars()
         .take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-')
         .collect();
-    let host = host.trim_end_matches('.').to_string();
-    (host.ends_with(".openai.com") && host.len() > ".openai.com".len()).then_some(host)
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let region = host.strip_suffix(".api.openai.com")?;
+    ((2..=4).contains(&region.len()) && region.bytes().all(|b| b.is_ascii_lowercase()))
+        .then_some(host)
 }
 
 static OPENAI_HOST: Mutex<Option<String>> = Mutex::new(None);
@@ -1319,7 +1369,9 @@ mod tests {
     fn finds_regional_openai_host() {
         let msg = "Attempted to access resource with incorrect regional hostname. Please make your request to us.api.openai.com";
         assert_eq!(regional_openai_host(msg).as_deref(), Some("us.api.openai.com"));
+        assert_eq!(regional_openai_host("make your request to eu.api.openai.com").as_deref(), Some("eu.api.openai.com"));
         assert_eq!(regional_openai_host("make your request to evil.example.com"), None);
+        assert_eq!(regional_openai_host("make your request to phishing.openai.com"), None);
         assert_eq!(regional_openai_host("other error"), None);
     }
 
@@ -1357,5 +1409,6 @@ mod tests {
         assert!(!is_plausible_api_key("short"));
         assert!(!is_plausible_api_key("sk-has space-1234"));
         assert!(!is_plausible_api_key("sk-\"quote\"-1234"));
+        assert!(!is_plausible_api_key("sk-semi;colon-1234"));
     }
 }

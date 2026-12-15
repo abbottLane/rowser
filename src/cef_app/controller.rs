@@ -126,6 +126,8 @@ struct AssistantRuntime {
     active_run: Option<Arc<ActiveAgyRun>>,
     auto_act_turns: HashSet<u64>,
     screenshot_regs: HashMap<u64, Registration>,
+    /// Private 0o700 per-run directory for temporary screenshots (cleaned up on drop).
+    _screenshot_tempdir: Option<tempfile::TempDir>,
     screenshot_dir: std::path::PathBuf,
     /// API keys for the API-key engines (Keychain on macOS).
     keys: KeyStore,
@@ -140,10 +142,76 @@ struct AssistantRuntime {
 /// API-key conversations keep at most this many messages.
 const API_HISTORY_LIMIT: usize = 24;
 
+fn create_private_assistant_dir() -> (Option<tempfile::TempDir>, std::path::PathBuf) {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("rowser-assistant-").rand_bytes(8);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    match builder.tempdir() {
+        Ok(td) => {
+            let path = td.path().to_path_buf();
+            (Some(td), path)
+        }
+        Err(_) => {
+            let fallback = std::env::temp_dir().join(format!("rowser-assistant-{}", uuid::Uuid::new_v4()));
+            let _ = std::fs::create_dir_all(&fallback);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&fallback, std::fs::Permissions::from_mode(0o700));
+            }
+            (None, fallback)
+        }
+    }
+}
+
+fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(path)?;
+    f.write_all(bytes)
+}
+
+fn is_safe_assistant_web_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.contains('\\') || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    (lower.starts_with("https://") || lower.starts_with("http://"))
+        && trimmed
+            .split_once("://")
+            .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
+            .is_some_and(|authority| !authority.is_empty() && !authority.contains('@'))
+}
+
+fn is_safe_external_open_url(url: &str) -> bool {
+    if is_safe_assistant_web_url(url) {
+        return true;
+    }
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("file://") {
+        let path_part = lower.split(['?', '#']).next().unwrap_or(&lower);
+        return [".html", ".htm", ".xhtml", ".pdf", ".svg", ".png", ".jpg", ".jpeg", ".webp"]
+            .iter()
+            .any(|ext| path_part.ends_with(ext));
+    }
+    false
+}
+
 impl Default for AssistantRuntime {
     fn default() -> Self {
-        let dir = std::env::temp_dir().join("rowser-assistant");
-        let _ = std::fs::create_dir_all(&dir);
+        let (tempdir, dir) = create_private_assistant_dir();
         Self {
             keys: KeyStore::new(std::env::temp_dir()),
             history: Vec::new(),
@@ -156,6 +224,7 @@ impl Default for AssistantRuntime {
             active_run: None,
             auto_act_turns: HashSet::new(),
             screenshot_regs: HashMap::new(),
+            _screenshot_tempdir: tempdir,
             screenshot_dir: dir,
         }
     }
@@ -467,6 +536,9 @@ impl BrowserController {
     /// new active tab. Safe from any thread; links that arrive before the window exists
     /// are opened once it does.
     pub fn open_external_url(this: &Arc<Mutex<Self>>, url: String) {
+        if !is_safe_external_open_url(&url) {
+            return;
+        }
         {
             let mut ctrl = this.lock().expect("controller lock poisoned");
             if ctrl.window.is_none() {
@@ -511,6 +583,7 @@ impl BrowserController {
                 login.cancel();
             }
             ctrl.assistant.screenshot_regs.clear();
+            ctrl.assistant._screenshot_tempdir.take();
             let _ = std::fs::remove_dir_all(&ctrl.assistant.screenshot_dir);
             (ctrl.audio.clone(), ctrl.github.take())
         };
@@ -3316,15 +3389,14 @@ impl BrowserController {
                 .and_then(|id| ctrl.live_tabs.get(id))
                 .and_then(|live| live.browser.clone());
 
-            let is_web_page = active_url.starts_with("http://")
-                || active_url.starts_with("https://")
-                || active_url.starts_with("file://");
+            let is_web_page =
+                active_url.starts_with("http://") || active_url.starts_with("https://");
             let need_dom = include_dom && active_browser.is_some() && is_web_page;
             let need_shot = include_screenshot && active_browser.is_some() && is_web_page;
             let shot_path = ctrl
                 .assistant
                 .screenshot_dir
-                .join(format!("turn-{turn_id}.png"));
+                .join(format!("turn-{turn_id}-{}.png", uuid::Uuid::new_v4().simple()));
 
             let prev = ctrl.assistant.active_run.take();
             if auto_act {
@@ -3365,8 +3437,9 @@ impl BrowserController {
             if need_shot {
                 let this_cb = this.clone();
                 let cb = Box::new(move |data: Option<String>| {
-                    let path = data.and_then(|s| assistant::decode_base64(&s))
-                        .and_then(|png| std::fs::write(&shot_path, png).ok().map(|_| shot_path));
+                    let path = data
+                        .and_then(|s| assistant::decode_base64(&s))
+                        .and_then(|png| write_private_file(&shot_path, &png).ok().map(|_| shot_path));
                     let mut task = AssistantScreenshotResultTask::new(this_cb, turn_id, path);
                     post_task(ThreadId::UI, Some(&mut task));
                 });
@@ -3552,20 +3625,25 @@ impl BrowserController {
                     pending.dom_json.as_deref(),
                     pending.screenshot_path.as_ref(),
                 );
+                let work_dir = {
+                    let ctrl = this.lock().expect("controller lock poisoned");
+                    ctrl.assistant.screenshot_dir.clone()
+                };
                 assistant::spawn_agy_turn(
                     pending.turn_id,
                     full_prompt,
                     conv_id,
                     action_id_start,
+                    work_dir,
                     pending.screenshot_path,
                     on_event,
                 )
             }
             Provider::Claude | Provider::Codex => {
-                let shot = match (&pending.screenshot_path, provider) {
-                    (None, _) => assistant::ScreenshotRef::None,
-                    (Some(p), Provider::Claude) => assistant::ScreenshotRef::File(p),
-                    (Some(_), _) => assistant::ScreenshotRef::Attached,
+                let shot = if pending.screenshot_path.is_some() {
+                    assistant::ScreenshotRef::Attached
+                } else {
+                    assistant::ScreenshotRef::None
                 };
                 let mut prompt = assistant::system_instructions(provider.assistant_name());
                 prompt.push_str(&assistant::build_user_message(
@@ -3641,7 +3719,12 @@ impl BrowserController {
                 let mut ctrl = this.lock().expect("controller lock poisoned");
                 ctrl.assistant.active_run = None;
                 if ctrl.assistant.auto_act_turns.remove(turn_id) {
-                    actions_to_auto_run = actions.clone();
+                    // Never auto-execute arbitrary eval_js; keep it explicit click-to-run.
+                    actions_to_auto_run = actions
+                        .iter()
+                        .filter(|a| a.kind != "eval_js")
+                        .cloned()
+                        .collect();
                 }
                 // API-key engines: remember the exchange for the next turn.
                 if let Some((pending_turn, user_text)) = ctrl.assistant.history_pending_user.take()
@@ -3716,6 +3799,17 @@ impl BrowserController {
         match payload.action.as_str() {
             "navigate" => {
                 let url = payload.url.unwrap_or_default();
+                if !is_safe_assistant_web_url(&url) {
+                    Self::emit_assistant_event_on_ui(
+                        this,
+                        &AssistantEvent::ActionResult {
+                            action_id,
+                            ok: false,
+                            output: "Blocked: assistant navigation only allows http(s) URLs".to_string(),
+                        },
+                    );
+                    return;
+                }
                 Self::execute_command_on_ui(
                     this,
                     UiCommand::Navigate {
@@ -3733,11 +3827,22 @@ impl BrowserController {
                 );
             }
             "new_tab" => {
-                let url = payload.url;
+                let url = payload.url.unwrap_or_default();
+                if !is_safe_assistant_web_url(&url) {
+                    Self::emit_assistant_event_on_ui(
+                        this,
+                        &AssistantEvent::ActionResult {
+                            action_id,
+                            ok: false,
+                            output: "Blocked: assistant new_tab only allows http(s) URLs".to_string(),
+                        },
+                    );
+                    return;
+                }
                 Self::execute_command_on_ui(
                     this,
                     UiCommand::CreateTab {
-                        url: url.clone(),
+                        url: Some(url.clone()),
                         folder_id: None,
                         activate: Some(true),
                     },
@@ -3747,7 +3852,7 @@ impl BrowserController {
                     &AssistantEvent::ActionResult {
                         action_id,
                         ok: true,
-                        output: format!("Opened {}", url.unwrap_or_else(|| "new tab".into())),
+                        output: format!("Opened {url}"),
                     },
                 );
             }
@@ -3798,8 +3903,12 @@ impl BrowserController {
                 };
                 let active_browser = {
                     let ctrl = this.lock().expect("controller lock poisoned");
-                    ctrl.store.active_tab()
-                        .filter(|t| t.terminal_cwd.is_none())
+                    ctrl.store
+                        .active_tab()
+                        .filter(|t| {
+                            t.terminal_cwd.is_none()
+                                && (t.url.starts_with("http://") || t.url.starts_with("https://"))
+                        })
                         .and_then(|t| ctrl.live_tabs.get(&t.id))
                         .and_then(|live| live.browser.clone())
                 };
@@ -3809,7 +3918,7 @@ impl BrowserController {
                         &AssistantEvent::ActionResult {
                             action_id,
                             ok: false,
-                            output: "No active tab frame".to_string(),
+                            output: "Blocked: DOM/JS actions only run on http(s) web tabs".to_string(),
                         },
                     );
                     return;
@@ -4376,5 +4485,27 @@ mod zoom_tests {
             seen_down,
             vec![100, 90, 80, 75, 67, 50, 33, 25, 25, 25, 25]
         );
+    }
+
+    #[test]
+    fn assistant_and_external_url_guards_block_internal_and_unsafe_schemes() {
+        use super::{is_safe_assistant_web_url, is_safe_external_open_url};
+
+        assert!(is_safe_assistant_web_url("https://example.com/path"));
+        assert!(is_safe_assistant_web_url("http://localhost:8080/"));
+        assert!(!is_safe_assistant_web_url("rowser://settings"));
+        assert!(!is_safe_assistant_web_url("rowser://github"));
+        assert!(!is_safe_assistant_web_url("file:///etc/passwd"));
+        assert!(!is_safe_assistant_web_url("chrome://settings"));
+        assert!(!is_safe_assistant_web_url("javascript:alert(1)"));
+        assert!(!is_safe_assistant_web_url("data:text/html,hi"));
+        assert!(!is_safe_assistant_web_url("https://user@evil.example/"));
+
+        assert!(is_safe_external_open_url("https://example.com"));
+        assert!(is_safe_external_open_url("file:///Users/alice/report.html"));
+        assert!(is_safe_external_open_url("file:///Users/alice/doc.pdf"));
+        assert!(!is_safe_external_open_url("file:///Users/alice/.ssh/id_ed25519"));
+        assert!(!is_safe_external_open_url("rowser://settings"));
+        assert!(!is_safe_external_open_url("javascript:alert(1)"));
     }
 }

@@ -216,8 +216,8 @@ wrap_render_process_handler! {
                 display_share::install_in_page(frame, context);
             }
             let url = CefString::from(&frame.url()).to_string();
-            // Only inject the native IPC bridge into trusted rowser:// pages
-            if !url.starts_with("rowser://") {
+            // Only inject the native IPC bridge into trusted top-level rowser:// frames
+            if frame.is_main() == 0 || !url.starts_with("rowser://") {
                 return;
             }
             let Some(context) = context else { return };
@@ -404,6 +404,7 @@ wrap_v8_handler! {
 
             let sent = if let Some(ctx) = v8_context_get_current_context()
                 && let Some(frame) = ctx.frame()
+                && frame.is_main() != 0
             {
                 let frame_url = CefString::from(&frame.url()).to_string();
                 if frame_url.starts_with("rowser://") {

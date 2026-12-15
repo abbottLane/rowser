@@ -96,6 +96,39 @@ fn pick_loopback_devtools_port() -> u16 {
         .unwrap_or(9229)
 }
 
+#[cfg(target_os = "linux")]
+fn linux_userns_sandbox_available() -> bool {
+    if std::env::args().any(|a| a == "--no-sandbox") {
+        return false;
+    }
+    if let Ok(val) = std::fs::read_to_string("/proc/sys/kernel/unprivileged_userns_clone")
+        && val.trim() == "0"
+    {
+        return false;
+    }
+    if let Ok(val) = std::fs::read_to_string("/proc/sys/user/max_user_namespaces")
+        && val.trim().parse::<u64>().ok() == Some(0)
+    {
+        return false;
+    }
+    if let Ok(val) = std::fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+        && val.trim() == "1"
+    {
+        return false;
+    }
+    true
+}
+
+#[cfg(unix)]
+fn ensure_private_dir(path: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+}
+
 fn main() {
     // Handle --help cleanly before initializing CEF.
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
@@ -156,6 +189,22 @@ fn main() {
         let data_dir = WorkspacePersistence::resolve_data_dir(cli.data_dir.as_deref());
         let persistence = WorkspacePersistence::new(data_dir.clone());
         let profile_dir = persistence.profile_dir();
+        #[cfg(unix)]
+        {
+            if let Err(err) = ensure_private_dir(&data_dir) {
+                eprintln!(
+                    "[rowser] warning: could not secure data directory {}: {err}",
+                    data_dir.display()
+                );
+            }
+            if let Err(err) = ensure_private_dir(&profile_dir) {
+                eprintln!(
+                    "[rowser] warning: could not create profile directory {}: {err}",
+                    profile_dir.display()
+                );
+            }
+        }
+        #[cfg(not(unix))]
         if let Err(err) = std::fs::create_dir_all(&profile_dir) {
             eprintln!(
                 "[rowser] warning: could not create profile directory {}: {err}",
@@ -184,8 +233,16 @@ fn main() {
 
         let root_cache_path = CefString::from(profile_dir.to_string_lossy().as_ref());
         let cache_path = CefString::from(profile_dir.to_string_lossy().as_ref());
+        // Enable Chromium's user-namespace + seccomp-bpf sandbox on Linux whenever the kernel
+        // supports unprivileged user namespaces. macOS CEF sandbox requires helper initialization
+        // with `libcef_sandbox.dylib` inside each helper app bundle, so keep no_sandbox on macOS
+        // until bundled helpers initialize it.
+        #[cfg(target_os = "linux")]
+        let no_sandbox = if linux_userns_sandbox_available() { 0 } else { 1 };
+        #[cfg(not(target_os = "linux"))]
+        let no_sandbox = 1;
         let settings = Settings {
-            no_sandbox: 1,
+            no_sandbox,
             root_cache_path,
             cache_path,
             persist_session_cookies: 1,

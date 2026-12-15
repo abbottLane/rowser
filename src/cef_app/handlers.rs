@@ -18,6 +18,181 @@ pub enum ChromeRole {
     Assistant,
 }
 
+fn is_safe_http_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.contains('\\') || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    (lower.starts_with("https://") || lower.starts_with("http://"))
+        && trimmed
+            .split_once("://")
+            .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
+            .is_some_and(|authority| !authority.is_empty() && !authority.contains('@'))
+}
+
+fn is_safe_popup_url_from_web(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("about:blank") {
+        return true;
+    }
+    is_safe_http_url(trimmed)
+}
+
+fn is_secure_display_origin(origin: &str) -> bool {
+    let lower = origin.trim().to_ascii_lowercase();
+    if lower.starts_with("https://") {
+        return true;
+    }
+    if let Some(rest) = lower.strip_prefix("http://") {
+        let host = rest.split('/').next().unwrap_or("");
+        return host == "localhost"
+            || host.starts_with("localhost:")
+            || host == "127.0.0.1"
+            || host.starts_with("127.0.0.1:")
+            || host == "[::1]"
+            || host.starts_with("[::1]:");
+    }
+    false
+}
+
+fn expected_chrome_url(role: ChromeRole) -> &'static str {
+    match role {
+        ChromeRole::Sidebar => super::controller::SIDEBAR_URL,
+        ChromeRole::Toolbar => super::controller::TOOLBAR_URL,
+        ChromeRole::PipBar => super::pip::PIP_BAR_URL,
+        ChromeRole::Assistant => super::assistant::ASSISTANT_URL,
+    }
+}
+
+fn command_allowed_for_chrome(role: ChromeRole, frame_url: &str, cmd: &UiCommand) -> bool {
+    if !frame_url.eq_ignore_ascii_case(expected_chrome_url(role)) {
+        return false;
+    }
+    match role {
+        ChromeRole::Toolbar => matches!(
+            cmd,
+            UiCommand::RequestState
+                | UiCommand::ToggleSidebar
+                | UiCommand::GoBack
+                | UiCommand::GoForward
+                | UiCommand::Reload
+                | UiCommand::StopLoading
+                | UiCommand::EnterPip { .. }
+                | UiCommand::ExitPip { .. }
+                | UiCommand::OpenSettings
+                | UiCommand::ToggleAssistant
+                | UiCommand::CreateTab { .. }
+                | UiCommand::OpenDevtools { .. }
+                | UiCommand::ZoomIn
+                | UiCommand::ZoomOut
+                | UiCommand::ZoomReset
+                | UiCommand::ResolvePermission { .. }
+                | UiCommand::Navigate { .. }
+        ),
+        ChromeRole::Sidebar => matches!(
+            cmd,
+            UiCommand::RequestState
+                | UiCommand::OpenSettings
+                | UiCommand::OpenGithub
+                | UiCommand::OpenTerminal
+                | UiCommand::SuspendInactiveTabs
+                | UiCommand::CreateTerminal { .. }
+                | UiCommand::CreateTab { .. }
+                | UiCommand::ReopenClosedTab
+                | UiCommand::ToggleSidebar
+                | UiCommand::SetSidebarWidth { .. }
+                | UiCommand::CloseTab { .. }
+                | UiCommand::ActivateTab { .. }
+                | UiCommand::ToggleFolderCollapsed { .. }
+                | UiCommand::CreateFolder { .. }
+                | UiCommand::RenameFolder { .. }
+                | UiCommand::SetFolderColor { .. }
+                | UiCommand::MoveFolder { .. }
+                | UiCommand::DeleteFolder { .. }
+                | UiCommand::RenameTab { .. }
+                | UiCommand::PinTab { .. }
+                | UiCommand::MoveTab { .. }
+                | UiCommand::DuplicateTab { .. }
+                | UiCommand::SuspendTab { .. }
+                | UiCommand::EnterPip { .. }
+                | UiCommand::ExitPip { .. }
+                | UiCommand::OpenDevtools { .. }
+                | UiCommand::GithubRefresh
+        ),
+        ChromeRole::PipBar => matches!(
+            cmd,
+            UiCommand::RequestState
+                | UiCommand::PipDragStart
+                | UiCommand::PipDragMove { .. }
+                | UiCommand::ExitPip { .. }
+                | UiCommand::TogglePipPlayPause
+                | UiCommand::TogglePipMute
+                | UiCommand::TogglePipVideoFocus
+                | UiCommand::SetPipSize { .. }
+                | UiCommand::SetPipCorner { .. }
+                | UiCommand::PopoutPip
+        ),
+        ChromeRole::Assistant => match cmd {
+            UiCommand::CreateTab { url, .. } => {
+                url.as_deref().is_some_and(is_safe_http_url)
+            }
+            UiCommand::RequestState
+            | UiCommand::AssistantReady
+            | UiCommand::AssistantSend { .. }
+            | UiCommand::AssistantStop
+            | UiCommand::AssistantReset
+            | UiCommand::AssistantRunAction { .. }
+            | UiCommand::AssistantOpenGoogleLogin
+            | UiCommand::AssistantSetProvider { .. }
+            | UiCommand::AssistantSetModel { .. }
+            | UiCommand::AssistantSaveKey { .. }
+            | UiCommand::AssistantSignIn { .. }
+            | UiCommand::ToggleAssistant => true,
+            _ => false,
+        },
+    }
+}
+
+fn command_allowed_for_rowser_tab(frame_url: &str, cmd: &UiCommand) -> bool {
+    let base = frame_url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(frame_url)
+        .trim_end_matches('/')
+        .to_ascii_lowercase();
+    match base.as_str() {
+        "rowser://settings" | "rowser://ui/settings.html" => matches!(
+            cmd,
+            UiCommand::RequestState
+                | UiCommand::SetSkin { .. }
+                | UiCommand::SetSidebarWidth { .. }
+                | UiCommand::ToggleSidebar
+                | UiCommand::ToggleAutoPip
+                | UiCommand::ToggleAgentAutoApprove
+                | UiCommand::SetPipCorner { .. }
+                | UiCommand::SetPipSize { .. }
+                | UiCommand::SetSearchEngine { .. }
+                | UiCommand::SuspendInactiveTabs
+        ),
+        "rowser://github" | "rowser://ui/github.html" => match cmd {
+            UiCommand::RequestState | UiCommand::GithubRefresh => true,
+            UiCommand::CreateTab { url, .. } => url.as_deref().is_some_and(is_safe_http_url),
+            _ => false,
+        },
+        "rowser://newtab" | "rowser://ui/newtab.html" => matches!(
+            cmd,
+            UiCommand::RequestState
+                | UiCommand::Navigate { .. }
+                | UiCommand::ActivateTab { .. }
+                | UiCommand::CreateTab { .. }
+                | UiCommand::CreateFolder { .. }
+                | UiCommand::OpenSettings
+        ),
+        _ => false,
+    }
+}
+
 fn parse_cmd_from_process_message(message: Option<&mut ProcessMessage>) -> Option<UiCommand> {
     let msg = message?;
     let name = CefString::from(&msg.name()).to_string();
@@ -229,9 +404,12 @@ wrap_client! {
             _source_process: ProcessId,
             message: Option<&mut ProcessMessage>,
         ) -> ::std::os::raw::c_int {
+            let Some(frame) = frame.filter(|f| f.is_main() != 0) else {
+                return 0;
+            };
+            let frame_url = CefString::from(&frame.url()).to_string();
             if let Some(cmd) = parse_cmd_from_process_message(message) {
-                if matches!(cmd, UiCommand::CreateTerminal { .. }) && (self.role != ChromeRole::Sidebar
-                    || !frame.is_some_and(|f| f.is_main() != 0 && CefString::from(&f.url()).to_string() == super::controller::SIDEBAR_URL)) {
+                if !command_allowed_for_chrome(self.role, &frame_url, &cmd) {
                     return 0;
                 }
                 BrowserController::post_command(&self.controller, cmd);
@@ -389,11 +567,16 @@ wrap_client! {
                         (browser, frame.as_deref(), msg.argument_list())
                     {
                         let url = CefString::from(&frame.url()).to_string();
+                        let origin = url_origin(&url);
+                        if !is_secure_display_origin(&origin) {
+                            super::display_share::reply_to_page(frame, args.int(0), "");
+                            return 1;
+                        }
                         BrowserController::handle_display_pick_request(
                             &self.controller,
                             &self.tab_id,
                             browser.identifier(),
-                            &url_origin(&url),
+                            &origin,
                             frame.clone(),
                             args.int(0),
                         );
@@ -451,16 +634,19 @@ wrap_client! {
                 }
             }
 
-            // Security boundary: only built-in rowser:// pages (such as rowser://newtab)
-            // are allowed to invoke Rowser browser commands.
-            let is_rowser_origin = frame
-                .map(|f| CefString::from(&f.url()).to_string())
-                .is_some_and(|url| url.starts_with("rowser://"));
-            if !is_rowser_origin {
+            // Security boundary: only top-level built-in rowser:// pages may invoke
+            // explicitly allowlisted commands for that page.
+            let Some(frame) = frame.filter(|f| f.is_main() != 0) else {
+                return 0;
+            };
+            let frame_url = CefString::from(&frame.url()).to_string();
+            if !frame_url.starts_with("rowser://") {
                 return 0;
             }
             if let Some(cmd) = parse_cmd_from_process_message(message) {
-                if matches!(cmd, UiCommand::CreateTerminal { .. }) { return 0; }
+                if !command_allowed_for_rowser_tab(&frame_url, &cmd) {
+                    return 0;
+                }
                 BrowserController::post_command(&self.controller, cmd);
                 return 1;
             }
@@ -636,7 +822,7 @@ wrap_life_span_handler! {
         fn on_before_popup(
             &self,
             _browser: Option<&mut Browser>,
-            _frame: Option<&mut Frame>,
+            frame: Option<&mut Frame>,
             _popup_id: ::std::os::raw::c_int,
             target_url: Option<&CefString>,
             target_frame_name: Option<&CefString>,
@@ -650,6 +836,15 @@ wrap_life_span_handler! {
             no_javascript_access: Option<&mut ::std::os::raw::c_int>,
         ) -> ::std::os::raw::c_int {
             let url = target_url.map(|u| u.to_string()).unwrap_or_default();
+            let source_is_rowser = frame
+                .map(|f| CefString::from(&f.url()).to_string())
+                .is_some_and(|u| u.starts_with("rowser://"));
+
+            // Never allow untrusted web pages to open rowser://, file://, chrome://,
+            // javascript:, or data: URLs as popups or new tabs.
+            if !source_is_rowser && !is_safe_popup_url_from_web(&url) {
+                return 1;
+            }
 
             let wants_popup_window = target_disposition == WindowOpenDisposition::NEW_POPUP
                 || popup_features.is_some_and(|pf| {
@@ -1122,5 +1317,93 @@ mod shortcut_tests {
         assert_eq!(match_global_shortcut(&key_event(0x57, p), true), None);
         assert_eq!(match_global_shortcut(&key_event(0x52, p), true), None);
         assert_eq!(match_global_shortcut(&key_event(0x4C, p), true), None);
+    }
+
+    #[test]
+    fn ipc_allowlists_and_popup_scheme_guards_enforce_boundaries() {
+        use super::{
+            ChromeRole, command_allowed_for_chrome, command_allowed_for_rowser_tab,
+            is_safe_popup_url_from_web, is_secure_display_origin,
+        };
+
+        // Untrusted web pages cannot pop open internal or local-file schemes.
+        assert!(is_safe_popup_url_from_web("https://example.com/a"));
+        assert!(is_safe_popup_url_from_web("http://localhost:3000"));
+        assert!(is_safe_popup_url_from_web("about:blank"));
+        assert!(!is_safe_popup_url_from_web("rowser://settings"));
+        assert!(!is_safe_popup_url_from_web("file:///etc/passwd"));
+        assert!(!is_safe_popup_url_from_web("chrome://settings"));
+        assert!(!is_safe_popup_url_from_web("javascript:alert(1)"));
+        assert!(!is_safe_popup_url_from_web("data:text/html,hi"));
+
+        // Per-page rowser:// tab command isolation.
+        assert!(command_allowed_for_rowser_tab(
+            "rowser://settings",
+            &UiCommand::ToggleAgentAutoApprove
+        ));
+        assert!(!command_allowed_for_rowser_tab(
+            "rowser://github",
+            &UiCommand::ToggleAgentAutoApprove
+        ));
+        assert!(!command_allowed_for_rowser_tab(
+            "rowser://github",
+            &UiCommand::CreateTab {
+                url: Some("rowser://settings".into()),
+                folder_id: None,
+                activate: Some(true),
+            }
+        ));
+        assert!(command_allowed_for_rowser_tab(
+            "rowser://github",
+            &UiCommand::CreateTab {
+                url: Some("https://github.com/org/repo/pull/1".into()),
+                folder_id: None,
+                activate: Some(true),
+            }
+        ));
+        assert!(!command_allowed_for_rowser_tab(
+            "rowser://newtab",
+            &UiCommand::ResolvePermission {
+                id: 1,
+                allow: true,
+                source_id: None,
+            }
+        ));
+        assert!(!command_allowed_for_rowser_tab(
+            "rowser://unknown-404",
+            &UiCommand::RequestState
+        ));
+
+        // Per-role chrome command isolation.
+        assert!(command_allowed_for_chrome(
+            ChromeRole::Sidebar,
+            super::super::controller::SIDEBAR_URL,
+            &UiCommand::CreateTerminal {
+                folder_id: None,
+                pi: false,
+            }
+        ));
+        assert!(!command_allowed_for_chrome(
+            ChromeRole::Toolbar,
+            super::super::controller::TOOLBAR_URL,
+            &UiCommand::CreateTerminal {
+                folder_id: None,
+                pi: false,
+            }
+        ));
+        assert!(!command_allowed_for_chrome(
+            ChromeRole::Assistant,
+            super::super::assistant::ASSISTANT_URL,
+            &UiCommand::CreateTab {
+                url: Some("file:///etc/passwd".into()),
+                folder_id: None,
+                activate: Some(true),
+            }
+        ));
+
+        // Display share picker only allowed on secure origins / localhost.
+        assert!(is_secure_display_origin("https://meet.google.com"));
+        assert!(is_secure_display_origin("http://localhost:8080"));
+        assert!(!is_secure_display_origin("http://evil.example"));
     }
 }

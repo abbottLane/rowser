@@ -21,6 +21,24 @@ pub fn rowser_scheme_options() -> i32 {
         | SchemeOptions::FETCH_ENABLED.get_raw()) as i32
 }
 
+/// Strict CSP for the embedded terminal page (no inline scripts, no remote images/connections).
+const CSP_TERMINAL: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; connect-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+
+/// Defense-in-depth CSP for Rowser's built-in chrome UI HTML pages (blocks remote scripts,
+/// network fetches/XHR/WebSockets, iframes, and form posts while permitting favicons/avatars).
+const CSP_CHROME_HTML: &str = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' https: http: data:; font-src 'self' data:; connect-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+
+fn csp_for_asset(path: &str, mime_type: &str) -> Option<&'static str> {
+    if mime_type != "text/html" {
+        return None;
+    }
+    if path == "/terminal" || path == "/ui/terminal.html" {
+        Some(CSP_TERMINAL)
+    } else {
+        Some(CSP_CHROME_HTML)
+    }
+}
+
 /// Extracts the logical asset path from a `rowser://` URL.
 fn extract_asset_path(url: &str) -> String {
     let without_scheme = url
@@ -74,10 +92,12 @@ wrap_scheme_handler_factory! {
                     ),
                 };
 
+            let csp = csp_for_asset(&path, mime_type);
             Some(StaticResourceHandler::new(
                 status,
                 mime_type,
                 cache_control,
+                csp,
                 body,
                 Arc::new(Mutex::new(0)),
             ))
@@ -90,6 +110,7 @@ wrap_resource_handler! {
         status: i32,
         mime_type: &'static str,
         cache_control: &'static str,
+        csp: Option<&'static str>,
         body: Cow<'static, [u8]>,
         offset: Arc<Mutex<usize>>,
     }
@@ -127,6 +148,16 @@ wrap_resource_handler! {
                 let k = CefString::from("Cache-Control");
                 let v = CefString::from(self.cache_control);
                 resp.set_header_by_name(Some(&k), Some(&v), 1);
+
+                let nosniff_k = CefString::from("X-Content-Type-Options");
+                let nosniff_v = CefString::from("nosniff");
+                resp.set_header_by_name(Some(&nosniff_k), Some(&nosniff_v), 1);
+
+                if let Some(policy) = self.csp {
+                    let csp_k = CefString::from("Content-Security-Policy");
+                    let csp_v = CefString::from(policy);
+                    resp.set_header_by_name(Some(&csp_k), Some(&csp_v), 1);
+                }
             }
             if let Some(len) = response_length {
                 *len = self.body.len() as i64;
