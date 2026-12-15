@@ -884,7 +884,6 @@ impl BrowserController {
     /// Opens Chromium DevTools for `browser` in its own window, hosted in-process, so it
     /// needs no remote-debugging port (which would let any local process drive the
     /// browser). `inspect_at` selects the element at that view point. UI thread only.
-    #[cfg(target_os = "macos")]
     pub fn show_native_devtools(browser: &Browser, inspect_at: Option<&Point>) {
         let Some(host) = browser.host() else { return };
         let window_info = WindowInfo::default();
@@ -1533,39 +1532,35 @@ impl BrowserController {
             }
 
             UiCommand::OpenDevtools { tab_id } => {
-                // macOS: Chromium's DevTools in-process, so no debugging port is needed.
-                #[cfg(target_os = "macos")]
-                {
-                    let browser = {
-                        let ctrl = this.lock().expect("controller lock poisoned");
-                        tab_id
-                            .clone()
-                            .or_else(|| ctrl.store.state.active_tab_id.clone())
-                            .and_then(|id| ctrl.live_tabs.get(&id))
-                            .and_then(|lt| lt.browser.clone())
-                    };
-                    if let Some(browser) = browser {
-                        Self::show_native_devtools(&browser, None);
-                        return;
-                    }
-                }
-                let (port, active_url, page_title, active_title) = {
+                let (port, browser, active_url, page_title, active_title) = {
                     let ctrl = this.lock().expect("controller lock poisoned");
+                    let tab_id = tab_id
+                        .clone()
+                        .or_else(|| ctrl.store.state.active_tab_id.clone());
+                    let browser = tab_id
+                        .as_deref()
+                        .and_then(|id| ctrl.live_tabs.get(id))
+                        .and_then(|lt| lt.browser.clone());
                     let tab = tab_id
                         .as_deref()
                         .and_then(|id| ctrl.store.tab(id))
                         .or_else(|| ctrl.store.active_tab());
                     (
                         ctrl.devtools_port,
+                        browser,
                         tab.map(|t| t.url.clone()).unwrap_or_default(),
                         tab.map(|t| t.title.clone()).unwrap_or_default(),
                         tab.map(|t| t.display_title().to_string()).unwrap_or_default(),
                     )
                 };
+                // No remote debugging port means we can't open the loopback inspector,
+                // but the bundled Chromium DevTools can still be opened in-process.
                 if port == 0 {
-                    eprintln!(
-                        "[rowser] DevTools remote debugging is disabled by default for security. Relaunch with `rowser --devtools` to enable F12 Inspector."
-                    );
+                    if let Some(browser) = browser {
+                        Self::show_native_devtools(&browser, None);
+                    } else {
+                        eprintln!("[rowser] No live tab to open DevTools for.");
+                    }
                     return;
                 }
                 // Resolve exact inspector target URL off the UI thread so the browser never
