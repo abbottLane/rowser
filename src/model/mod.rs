@@ -85,6 +85,10 @@ fn default_pip_size() -> String {
     DEFAULT_PIP_SIZE.to_string()
 }
 
+fn default_zoom_percent() -> u32 {
+    100
+}
+
 /// A persistent folder in the left sidebar capable of holding tabs and nested subfolders.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Folder {
@@ -275,6 +279,9 @@ pub struct WorkspaceSnapshot {
     /// Compact live GitHub PR counts for the permanent sidebar tab badge.
     #[serde(default)]
     pub github: crate::github::GithubSummary,
+    /// Current zoom percentage of the active tab (`100` = default zoom).
+    #[serde(default = "default_zoom_percent")]
+    pub active_zoom_percent: u32,
 }
 
 /// Commands dispatched from the chrome UI webview to the Rust browser controller.
@@ -413,6 +420,10 @@ pub enum UiCommand {
     PopoutPip,
     OpenSettings,
     OpenGithub,
+    OpenTerminal,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
     GithubRefresh,
     SetSearchEngine {
         template: String,

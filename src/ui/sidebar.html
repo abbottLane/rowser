@@ -389,6 +389,31 @@
       color: var(--neon-secondary);
     }
 
+    .pin-hotkey {
+      margin-left: auto;
+      font-family: var(--font-mono);
+      font-size: 9px;
+      font-weight: 600;
+      padding: 1px 5px;
+      border-radius: 3px;
+      border: 1px solid rgba(var(--neon-primary-rgb), 0.24);
+      background: rgba(0, 0, 0, 0.26);
+      color: var(--text-muted);
+      flex-shrink: 0;
+      line-height: 14px;
+      letter-spacing: 0.03em;
+    }
+
+    .gh-tab-badge + .pin-hotkey {
+      margin-left: 0;
+    }
+
+    .pinned-card.permanent:hover .pin-hotkey,
+    .pinned-card.permanent.active .pin-hotkey {
+      color: var(--neon-primary);
+      border-color: rgba(var(--neon-primary-rgb), 0.45);
+    }
+
     /* Inline Folder Creator */
     .inline-creator {
       background: var(--bg-surface);
@@ -2127,7 +2152,10 @@
       }
 
       function getTabTooltip(tab, title) {
-        const lines = [title];
+        const hotkey = isPermanentGithubTab(tab)
+          ? "Ctrl+1"
+          : (tab.permanent && tab.terminal_cwd != null ? "Ctrl+2" : null);
+        const lines = [hotkey ? title + " (" + hotkey + ")" : title];
         if (tab.custom_title && tab.title && tab.title.trim() && tab.title.trim() !== title) {
           lines.push(tab.title.trim());
         }
@@ -2395,6 +2423,7 @@
             const rt = state.runtime && state.runtime[tab.id];
             const isUnloaded = rt && rt.loaded === false && !rt.is_loading;
             const isPermanentGh = isPermanentGithubTab(tab);
+            const isPermanentTerm = Boolean(tab.permanent && tab.terminal_cwd != null);
             const permanent = tab.permanent || isPermanentGh;
             let ghBadgeHtml = "";
             if (isPermanentGh && state.github && state.github.status === "ready") {
@@ -2417,11 +2446,15 @@
                 : '';
               ghBadgeHtml = readyBadge + '<span class="' + badgeCls + '" title="' + myN + ' open PRs, ' + reqN + ' review requested, ' + revN + ' total in review queue">' + label + '</span>';
             }
+            const pinHotkeyHtml = isPermanentGh
+              ? '<kbd class="pin-hotkey">Ctrl+1</kbd>'
+              : (isPermanentTerm ? '<kbd class="pin-hotkey">Ctrl+2</kbd>' : '');
             return (
               '<div class="pinned-card' + (permanent ? " permanent" : "") + (isActive ? " active" : "") + (isUnloaded && !permanent ? " unloaded" : "") + '" data-tab-id="' + escapeHtml(tab.id) + '" title="' + escapeHtml(getTabTooltip(tab, title)) + '">' +
                 renderFaviconHtml(tab) +
                 renderTabTitleHtml(tab, title) +
                 ghBadgeHtml +
+                pinHotkeyHtml +
               '</div>'
             );
           }).join("");
