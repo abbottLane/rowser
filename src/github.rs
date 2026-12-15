@@ -4,7 +4,7 @@
 //! thread so the Chromium UI thread is never blocked and zero OAuth secrets need to be
 //! stored by Rowser.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,7 +20,7 @@ const POLL_INTERVAL: Duration = Duration::from_secs(60);
 /// Single GraphQL query fetching the signed-in user's open PRs plus open PRs where
 /// review has been requested from them or they have already reviewed (and not yet merged).
 const PR_GRAPHQL_QUERY: &str = r#"
-{
+query RowserPullRequests {
   viewer {
     login
     avatarUrl
@@ -58,79 +58,34 @@ const PR_GRAPHQL_QUERY: &str = r#"
     }
   }
   reviewRequested: search(query: "is:pr is:open review-requested:@me -author:@me archived:false sort:updated-desc", type: ISSUE, first: 30) {
-    nodes {
-      ... on PullRequest {
-        id
-        number
-        title
-        url
-        isDraft
-        createdAt
-        updatedAt
-        additions
-        deletions
-        reviewDecision
-        mergeable
-        headRefName
-        baseRefName
-        repository { nameWithOwner }
-        author { login avatarUrl }
-        comments { totalCount }
-        latestReviews(first: 10) {
-          nodes {
-            state
-            author { login }
-          }
-        }
-        commits(last: 1) {
-          nodes {
-            commit {
-              statusCheckRollup {
-                state
-              }
-            }
-          }
-        }
-      }
-    }
+    nodes { ...ReviewPr }
   }
   reviewedByMe: search(query: "is:pr is:open reviewed-by:@me -author:@me archived:false sort:updated-desc", type: ISSUE, first: 30) {
-    nodes {
-      ... on PullRequest {
-        id
-        number
-        title
-        url
-        isDraft
-        createdAt
-        updatedAt
-        additions
-        deletions
-        reviewDecision
-        mergeable
-        headRefName
-        baseRefName
-        repository { nameWithOwner }
-        author { login avatarUrl }
-        comments { totalCount }
-        latestReviews(first: 10) {
-          nodes {
-            state
-            author { login }
-          }
-        }
-        commits(last: 1) {
-          nodes {
-            commit {
-              statusCheckRollup {
-                state
-              }
-            }
-          }
-        }
-      }
-    }
+    nodes { ...ReviewPr }
   }
+}
+
+fragment ReviewPr on PullRequest {
+  id
+  number
+  title
+  url
+  isDraft
+  createdAt
+  updatedAt
+  additions
+  deletions
+  reviewDecision
+  mergeable
+  headRefName
+  headRefOid
+  baseRefName
+  repository { nameWithOwner }
+  author { login avatarUrl }
+  comments { totalCount }
+  viewerLatestReview { state commit { oid } }
+  pendingReviews: reviews(states: [PENDING], last: 1) { nodes { viewerDidAuthor } }
+  commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
 }
 "#;
 
@@ -162,8 +117,10 @@ pub struct GithubPr {
     pub updated_at: String,
     /// `author`, `review_requested`, `re_requested`, or `reviewed`.
     pub review_relation: String,
-    /// Latest review state submitted by the signed-in viewer, if any.
+    /// The viewer's unfinished review (PENDING) takes precedence over a submitted one.
     pub my_review_state: Option<String>,
+    /// The PR head differs from the commit the viewer last reviewed.
+    pub review_head_changed: bool,
 }
 
 /// Compact summary included in `WorkspaceSnapshot` so the sidebar badge stays live.
@@ -523,46 +480,30 @@ pub fn parse_graphql_response(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
-    let viewer_lower = viewer_login.as_deref().map(|s| s.to_ascii_lowercase());
+    let my_prs = parse_pr_nodes(data.pointer("/myPrs/nodes"), "author");
+    let mut review_map: HashMap<String, GithubPr> =
+        parse_pr_nodes(data.pointer("/reviewedByMe/nodes"), "reviewed")
+            .into_iter()
+            .map(|pr| (pr.id.clone(), pr))
+            .collect();
 
-    let my_prs = parse_pr_nodes(
-        data.pointer("/myPrs/nodes"),
-        "author",
-        viewer_lower.as_deref(),
-    );
-
-    // Deduplicate & merge `reviewRequested` and `reviewedByMe`:
-    // - If a PR appears in both, mark `re_requested` (review requested again after prior review).
-    // - Exclude any PR authored by viewer just in case.
-    let mut review_map: HashMap<String, GithubPr> = HashMap::new();
-    let mut requested_ids: HashSet<String> = HashSet::new();
-
-    for pr in parse_pr_nodes(
-        data.pointer("/reviewRequested/nodes"),
-        "review_requested",
-        viewer_lower.as_deref(),
-    ) {
-        requested_ids.insert(pr.id.clone());
-        review_map.insert(pr.id.clone(), pr);
-    }
-
-    for mut pr in parse_pr_nodes(
-        data.pointer("/reviewedByMe/nodes"),
-        "reviewed",
-        viewer_lower.as_deref(),
-    ) {
-        if requested_ids.contains(&pr.id) {
-            pr.review_relation = "re_requested".to_string();
-            // Prefer the version that has `my_review_state` populated if available.
-            if let Some(existing) = review_map.get_mut(&pr.id) {
-                existing.review_relation = "re_requested".to_string();
-                if existing.my_review_state.is_none() {
-                    existing.my_review_state = pr.my_review_state;
-                }
-            }
-        } else {
-            review_map.insert(pr.id.clone(), pr);
+    // Search results overlap and are independently capped. A submitted review on
+    // a requested PR is evidence of a re-request even outside the reviewed page.
+    for mut pr in parse_pr_nodes(data.pointer("/reviewRequested/nodes"), "review_requested") {
+        let previous = review_map.get(&pr.id);
+        if let Some(review) = previous
+            && (pr.my_review_state.is_none()
+                || review.my_review_state.as_deref() == Some("PENDING"))
+        {
+            pr.my_review_state.clone_from(&review.my_review_state);
+            pr.review_head_changed = review.review_head_changed;
         }
+        if pr.my_review_state.as_deref() != Some("PENDING")
+            && (pr.my_review_state.is_some() || previous.is_some())
+        {
+            pr.review_relation = "re_requested".into();
+        }
+        review_map.insert(pr.id.clone(), pr);
     }
 
     let mut review_prs: Vec<GithubPr> = review_map.into_values().collect();
@@ -590,11 +531,7 @@ pub fn parse_graphql_response(
     })
 }
 
-fn parse_pr_nodes(
-    nodes_val: Option<&Value>,
-    relation: &str,
-    viewer_lower: Option<&str>,
-) -> Vec<GithubPr> {
+fn parse_pr_nodes(nodes_val: Option<&Value>, relation: &str) -> Vec<GithubPr> {
     let Some(nodes) = nodes_val.and_then(|v| v.as_array()) else {
         return Vec::new();
     };
@@ -696,20 +633,25 @@ fn parse_pr_nodes(
                 Some("ADMIN" | "MAINTAIN" | "WRITE")
             );
 
-        let my_review_state = viewer_lower.and_then(|me| {
-            node.pointer("/latestReviews/nodes")
-                .and_then(|v| v.as_array())
-                .and_then(|arr| {
-                    arr.iter().find_map(|rev| {
-                        let rev_author = rev.pointer("/author/login")?.as_str()?;
-                        if rev_author.eq_ignore_ascii_case(me) {
-                            rev.get("state")?.as_str().map(str::to_string)
-                        } else {
-                            None
-                        }
-                    })
-                })
-        });
+        // latestReviews excludes drafts. A pending review may also coexist
+        // with an older approval; never treat that as a finished review.
+        let pending = node
+            .pointer("/pendingReviews/nodes/0/viewerDidAuthor")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let my_review_state = if pending {
+            Some("PENDING".to_string())
+        } else {
+            node.pointer("/viewerLatestReview/state")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        let reviewed = node
+            .pointer("/viewerLatestReview/commit/oid")
+            .and_then(Value::as_str);
+        let head = node.get("headRefOid").and_then(Value::as_str);
+        let review_head_changed = my_review_state.as_deref() != Some("PENDING")
+            && reviewed.zip(head).is_some_and(|(old, new)| old != new);
 
         out.push(GithubPr {
             id,
@@ -733,6 +675,7 @@ fn parse_pr_nodes(
             updated_at,
             review_relation: relation.to_string(),
             my_review_state,
+            review_head_changed,
         });
     }
     out
@@ -750,6 +693,47 @@ mod tests {
             Some("{\"data\":{\"viewer\":{\"login\":\"alice\"}}}")
         );
         assert_eq!(extract_json_payload("no json here"), None);
+    }
+
+    #[test]
+    fn reviews_track_my_draft_and_the_commit_i_reviewed() {
+        use serde_json::json;
+        let draft = json!({
+            "title":"Draft review", "url":"https://github.com/org/repo/pull/1",
+            "viewerLatestReview":{"state":"APPROVED", "commit":{"oid":"old"}},
+            "headRefOid":"new", "pendingReviews":{"nodes":[{"viewerDidAuthor":true}]}
+        });
+        let data = json!({"data":{
+            "reviewRequested":{"nodes":[draft, {
+                "title":"Untouched", "url":"https://github.com/org/repo/pull/2",
+                "pendingReviews":{"nodes":[{"viewerDidAuthor":false}]}
+            }, {
+                "title":"Requested again", "url":"https://github.com/org/repo/pull/3",
+                "viewerLatestReview":{"state":"COMMENTED"}
+            }]},
+            "reviewedByMe":{"nodes":[draft, {
+                "title":"New push", "url":"https://github.com/org/repo/pull/4",
+                "viewerLatestReview":{"state":"APPROVED", "commit":{"oid":"old"}},
+                "headRefOid":"new"
+            }, {
+                "title":"No push", "url":"https://github.com/org/repo/pull/5",
+                "viewerLatestReview":{"state":"CHANGES_REQUESTED", "commit":{"oid":"same"}},
+                "headRefOid":"same"
+            }]}
+        }});
+        let snap = parse_graphql_response(&data.to_string(), 0).unwrap();
+        assert_eq!(snap.review_prs.len(), 5);
+        let find = |title: &str| snap.review_prs.iter().find(|pr| pr.title == title).unwrap();
+        assert_eq!(
+            find("Draft review").my_review_state.as_deref(),
+            Some("PENDING")
+        );
+        assert!(!find("Draft review").review_head_changed);
+        assert!(find("Untouched").my_review_state.is_none());
+        assert_eq!(find("Requested again").review_relation, "re_requested");
+        assert!(!find("Requested again").review_head_changed);
+        assert!(find("New push").review_head_changed);
+        assert!(!find("No push").review_head_changed);
     }
 
     #[test]
@@ -849,7 +833,7 @@ mod tests {
                   "repository": { "nameWithOwner": "org/rowser" },
                   "author": { "login": "bob", "avatarUrl": null },
                   "comments": { "totalCount": 1 },
-                  "latestReviews": { "nodes": [] },
+                  "viewerLatestReview": null,
                   "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "state": "SUCCESS" } } }] }
                 },
                 {
@@ -869,7 +853,7 @@ mod tests {
                   "repository": { "nameWithOwner": "org/rowser" },
                   "author": { "login": "carol", "avatarUrl": null },
                   "comments": { "totalCount": 5 },
-                  "latestReviews": { "nodes": [{ "state": "CHANGES_REQUESTED", "author": { "login": "alice" } }] },
+                  "viewerLatestReview": null,
                   "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "state": "PENDING" } } }] }
                 }
               ]
@@ -893,7 +877,7 @@ mod tests {
                   "repository": { "nameWithOwner": "org/rowser" },
                   "author": { "login": "carol", "avatarUrl": null },
                   "comments": { "totalCount": 5 },
-                  "latestReviews": { "nodes": [{ "state": "CHANGES_REQUESTED", "author": { "login": "alice" } }] },
+                  "viewerLatestReview": { "state": "CHANGES_REQUESTED" },
                   "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "state": "PENDING" } } }] }
                 },
                 {
@@ -913,7 +897,7 @@ mod tests {
                   "repository": { "nameWithOwner": "org/rowser" },
                   "author": { "login": "dave", "avatarUrl": null },
                   "comments": { "totalCount": 2 },
-                  "latestReviews": { "nodes": [{ "state": "APPROVED", "author": { "login": "Alice" } }] },
+                  "viewerLatestReview": { "state": "APPROVED" },
                   "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "state": "SUCCESS" } } }] }
                 }
               ]

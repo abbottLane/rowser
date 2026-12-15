@@ -334,6 +334,7 @@
 
     .section-head {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
@@ -707,12 +708,12 @@
           <span id="stat-my" class="stat-val">0</span>
         </div>
         <div class="stat-cell">
-          <span class="stat-label">Review Requested</span>
-          <span id="stat-req" class="stat-val warn">0</span>
+          <span class="stat-label">Reviews Started</span>
+          <span id="stat-started" class="stat-val warn">0</span>
         </div>
         <div class="stat-cell">
-          <span class="stat-label">Reviewed Unmerged</span>
-          <span id="stat-rev" class="stat-val ok">0</span>
+          <span class="stat-label">New Requests</span>
+          <span id="stat-req" class="stat-val">0</span>
         </div>
         <div class="stat-cell">
           <span class="stat-label">CI Failing</span>
@@ -764,19 +765,40 @@
 
       <div class="section-divider" role="separator" aria-label="Review Queue Divider">
         <div class="divider-line"></div>
-        <span class="divider-pill">Reviews · Requested &amp; Reviewed (Unmerged)</span>
+        <span class="divider-pill">Reviews</span>
         <div class="divider-line"></div>
       </div>
 
-      <section class="pr-section" aria-label="Pull Requests to Review or Reviewed">
+      <section class="pr-section" aria-label="Reviews I’ve Started">
         <div class="section-head">
           <div class="section-title-group">
-            <span class="section-title secondary">Review Queue &amp; Reviewed Unmerged</span>
+            <span class="section-title secondary">Reviews I’ve Started</span>
+            <span id="started-count" class="section-badge secondary">0</span>
+          </div>
+          <span class="section-hint">Unsubmitted reviews and follow-ups first</span>
+        </div>
+        <div id="started-pr-list" class="pr-list"></div>
+      </section>
+
+      <section class="pr-section" aria-label="New Review Requests">
+        <div class="section-head">
+          <div class="section-title-group">
+            <span class="section-title secondary">New Review Requests</span>
             <span id="review-count" class="section-badge secondary">0</span>
           </div>
-          <span class="section-hint">Requested reviews shown first</span>
         </div>
         <div id="review-pr-list" class="pr-list"></div>
+      </section>
+
+      <section class="pr-section" aria-label="Approved by Me">
+        <div class="section-head">
+          <div class="section-title-group">
+            <span class="section-title secondary">Approved by Me</span>
+            <span id="approved-count" class="section-badge secondary">0</span>
+          </div>
+          <span class="section-hint">Still open · No follow-up flagged</span>
+        </div>
+        <div id="approved-pr-list" class="pr-list"></div>
       </section>
     </main>
   </div>
@@ -805,7 +827,7 @@
       const elBtnOpenGh = document.getElementById("btn-open-gh");
       const elStatMy = document.getElementById("stat-my");
       const elStatReq = document.getElementById("stat-req");
-      const elStatRev = document.getElementById("stat-rev");
+      const elStatStarted = document.getElementById("stat-started");
       const elStatFail = document.getElementById("stat-fail");
       const elFilterInput = document.getElementById("filter-input");
       const elFilterChips = document.getElementById("filter-chips");
@@ -817,10 +839,6 @@
       const elSetupDesc = document.getElementById("setup-desc");
       const elBtnSetupRetry = document.getElementById("btn-setup-retry");
       const elPrContent = document.getElementById("pr-content");
-      const elMyCount = document.getElementById("my-count");
-      const elReviewCount = document.getElementById("review-count");
-      const elMyList = document.getElementById("my-pr-list");
-      const elReviewList = document.getElementById("review-pr-list");
 
       function sendCmd(cmd) {
         if (typeof window.__rowserSend === "function") {
@@ -879,6 +897,17 @@
         return "SYNCED " + Math.floor(ago / 60) + "M AGO";
       }
 
+      function needsFollowUp(pr) {
+        return pr.my_review_state === "PENDING" || pr.review_relation === "re_requested" ||
+          pr.review_head_changed || pr.my_review_state === "DISMISSED";
+      }
+
+      function reviewPriority(pr) {
+        if (pr.my_review_state === "PENDING") return 0;
+        if (needsFollowUp(pr)) return 1;
+        return 2;
+      }
+
       function matchesFilters(pr) {
         if (searchQuery) {
           const hay = (
@@ -893,7 +922,7 @@
         }
 
         if (activeFilter === "attention") {
-          const needsReview = pr.review_relation === "review_requested" || pr.review_relation === "re_requested";
+          const needsReview = pr.review_relation === "review_requested" || needsFollowUp(pr);
           const failing = pr.ci_state === "FAILURE" || pr.ci_state === "ERROR";
           const changes = pr.review_decision === "CHANGES_REQUESTED";
           const conflicts = pr.mergeable === "CONFLICTING";
@@ -943,6 +972,9 @@
       }
 
       function relationPillHtml(pr) {
+        if (pr.my_review_state === "PENDING") {
+          return '<span class="pill pill-requested">FINISH REVIEW</span>';
+        }
         if (pr.review_relation === "review_requested") {
           return '<span class="pill pill-requested">★ REVIEW REQUESTED</span>';
         }
@@ -951,6 +983,8 @@
         }
         if (pr.review_relation === "reviewed") {
           switch (pr.my_review_state) {
+            case "DISMISSED":
+              return '<span class="pill pill-requested">REVIEW DISMISSED</span>';
             case "APPROVED":
               return '<span class="pill pill-pass">✓ YOU APPROVED</span>';
             case "CHANGES_REQUESTED":
@@ -969,7 +1003,7 @@
         if (pr.ci_state === "FAILURE" || pr.ci_state === "ERROR" || pr.mergeable === "CONFLICTING" || pr.review_decision === "CHANGES_REQUESTED") {
           return "stripe-fail";
         }
-        if (isReviewSection && (pr.review_relation === "review_requested" || pr.review_relation === "re_requested")) {
+        if (isReviewSection && (pr.review_relation === "review_requested" || needsFollowUp(pr))) {
           return "stripe-review";
         }
         if (pr.ready_to_merge || (isReviewSection && pr.review_decision === "APPROVED" && (pr.ci_state === "SUCCESS" || pr.ci_state === "NONE"))) {
@@ -1014,6 +1048,7 @@
                 '<div class="pr-title">' + escapeHtml(pr.title) + '</div>' +
               '</div>' +
               '<div class="pr-badges">' +
+                (pr.review_head_changed ? '<span class="pill pill-requested">NEW COMMITS</span>' : '') +
                 (isReviewSection ? relationPillHtml(pr) : "") +
                 (pr.ready_to_merge
                   ? '<span class="pill pill-pass">✓ READY TO MERGE</span>'
@@ -1036,6 +1071,25 @@
         );
       }
 
+      function renderList(id, prs, emptyTitle, emptyHint, loading) {
+        const count = document.getElementById(id + "-count");
+        const list = document.getElementById(id + "-pr-list");
+        if (loading) {
+          count.textContent = "…";
+          list.innerHTML = '<div class="empty-card">Checking GitHub…</div>';
+          return;
+        }
+        const visible = prs.filter(matchesFilters);
+        count.textContent = visible.length === prs.length ? String(prs.length) : visible.length + " / " + prs.length;
+        if (visible.length) {
+          list.innerHTML = visible.map(pr => renderPrCard(pr, id !== "my")).join("");
+        } else if (prs.length) {
+          list.innerHTML = '<div class="empty-card"><strong>No Matching PRs</strong><span>Try clearing your search or status filter.</span></div>';
+        } else {
+          list.innerHTML = '<div class="empty-card"><strong>' + emptyTitle + '</strong><span>' + emptyHint + '</span></div>';
+        }
+      }
+
       function render() {
         elBtnRefresh.classList.toggle("spinning", Boolean(ghData.refreshing));
         elSyncStamp.textContent = formatSyncStamp();
@@ -1053,15 +1107,20 @@
         const myAll = Array.isArray(ghData.my_prs) ? ghData.my_prs : [];
         const revAll = Array.isArray(ghData.review_prs) ? ghData.review_prs : [];
 
-        const reqCount = revAll.filter(
-          (p) => p.review_relation === "review_requested" || p.review_relation === "re_requested"
-        ).length;
-        const reviewedOnlyCount = revAll.length - reqCount;
+        const started = [], requested = [], approved = [];
+        for (const pr of revAll) {
+          if (needsFollowUp(pr)) started.push(pr);
+          else if (pr.review_relation === "review_requested") requested.push(pr);
+          else if (pr.my_review_state === "APPROVED") approved.push(pr);
+          else started.push(pr);
+        }
+        started.sort((a, b) => reviewPriority(a) - reviewPriority(b) ||
+          (b.updated_at || "").localeCompare(a.updated_at || ""));
         const failingCount = myAll.filter((p) => p.ci_state === "FAILURE" || p.ci_state === "ERROR").length;
 
         elStatMy.textContent = String(myAll.length);
-        elStatReq.textContent = String(reqCount);
-        elStatRev.textContent = String(reviewedOnlyCount);
+        elStatReq.textContent = String(requested.length);
+        elStatStarted.textContent = String(started.length);
         elStatFail.textContent = String(failingCount);
 
         const isAuthSetup = ghData.status === "missing_cli" || ghData.status === "unauthenticated";
@@ -1087,40 +1146,12 @@
           elNoticeBanner.classList.remove("visible");
         }
 
-        if (ghData.status === "loading" && myAll.length === 0 && revAll.length === 0) {
-          elMyCount.textContent = "…";
-          elReviewCount.textContent = "…";
-          elMyList.innerHTML = '<div class="empty-card"><strong>Scanning GitHub</strong><span>Fetching your open pull requests and CI check status...</span></div>';
-          elReviewList.innerHTML = '<div class="empty-card"><strong>Scanning Review Queue</strong><span>Checking review requests and unmerged reviewed PRs...</span></div>';
-          return;
-        }
-
-        const myFiltered = myAll.filter(matchesFilters)
-          .sort((a, b) => Number(b.ready_to_merge) - Number(a.ready_to_merge));
-        const revFiltered = revAll.filter(matchesFilters);
-
-        elMyCount.textContent = myFiltered.length === myAll.length
-          ? String(myAll.length)
-          : myFiltered.length + " / " + myAll.length;
-        elReviewCount.textContent = revFiltered.length === revAll.length
-          ? String(revAll.length)
-          : revFiltered.length + " / " + revAll.length;
-
-        if (myFiltered.length === 0) {
-          elMyList.innerHTML = myAll.length === 0
-            ? '<div class="empty-card"><strong>No Open Pull Requests</strong><span>You have no open PRs across your GitHub repositories.</span></div>'
-            : '<div class="empty-card"><strong>No Matching PRs</strong><span>Try clearing your search or status filter.</span></div>';
-        } else {
-          elMyList.innerHTML = myFiltered.map((pr) => renderPrCard(pr, false)).join("");
-        }
-
-        if (revFiltered.length === 0) {
-          elReviewList.innerHTML = revAll.length === 0
-            ? '<div class="empty-card"><strong>Review Queue Clear</strong><span>No open PRs waiting for your review or unmerged after your review.</span></div>'
-            : '<div class="empty-card"><strong>No Matching Reviews</strong><span>Try clearing your search or status filter.</span></div>';
-        } else {
-          elReviewList.innerHTML = revFiltered.map((pr) => renderPrCard(pr, true)).join("");
-        }
+        const loading = ghData.status === "loading" && !myAll.length && !revAll.length;
+        const mine = [...myAll].sort((a, b) => Number(b.ready_to_merge) - Number(a.ready_to_merge));
+        renderList("my", mine, "No Open Pull Requests", "You have no open PRs across your GitHub repositories.", loading);
+        renderList("started", started, "No Reviews in Progress", "Start a review on GitHub to track it here.", loading);
+        renderList("review", requested, "No New Requests", "You have no untouched review requests.", loading);
+        renderList("approved", approved, "No Outstanding Approvals", "Open PRs you approve appear here until they change or close.", loading);
       }
 
       function openPrUrl(url, activate) {
