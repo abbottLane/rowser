@@ -823,21 +823,18 @@ wrap_context_menu_handler! {
             if command_id != MENU_ID_INSPECT {
                 return 0;
             }
-            // macOS: in-process DevTools focused on the right-clicked element.
-            #[cfg(target_os = "macos")]
+            // Open the bundled Chromium DevTools focused on the right-clicked element.
             if let Some(browser) = browser {
                 let at = params.map(|p| Point { x: p.xcoord(), y: p.ycoord() });
                 BrowserController::show_native_devtools(browser, at.as_ref());
-                return 1;
+            } else {
+                BrowserController::post_command(
+                    &self.controller,
+                    UiCommand::OpenDevtools {
+                        tab_id: Some(self.tab_id.clone()),
+                    },
+                );
             }
-            #[cfg(not(target_os = "macos"))]
-            let _ = (browser, params);
-            BrowserController::post_command(
-                &self.controller,
-                UiCommand::OpenDevtools {
-                    tab_id: Some(self.tab_id.clone()),
-                },
-            );
             1
         }
     }
