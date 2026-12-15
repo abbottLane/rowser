@@ -233,23 +233,23 @@ rowser [--data-dir <PATH>] [--url <URL>] [--devtools] [URL]
 
 ## Keyboard Shortcuts
 
-| Shortcut (Linux / macOS) | Action |
-|---|---|
-| `Ctrl+1` / `Cmd+1` | Jump to permanent **GitHub PRs** pin |
-| `Ctrl+2` / `Cmd+2` | Jump to permanent **Terminal** pin |
-| `Ctrl+T` / `Cmd+T` | New tab (in current folder) |
-| `Ctrl+W` / `Cmd+W` | Close active tab |
-| `Ctrl+Shift+T` / `Cmd+Shift+T` | Reopen last closed tab |
-| `Ctrl+L` / `Cmd+L` | Focus address bar (omnibox) |
-| `Ctrl+B` / `Cmd+B` | Toggle left sidebar |
-| `Ctrl+Shift+F` / `Cmd+Shift+F` | New folder in sidebar |
-| `Ctrl+Shift+P` / `Cmd+Shift+P` | Toggle Window-in-Window PiP Mini Deck |
-| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Zoom in / Zoom out / Reset zoom to 100% |
-| `Ctrl+,` / `Cmd+,` | Open Settings (`rowser://settings`) |
-| `Ctrl+R` / `Cmd+R` / `F5` | Reload active tab |
-| `Alt+Left` / `Alt+Right` | Back / Forward |
-| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / Previous tab |
-| `F12` / `Ctrl+Shift+I` | Open in-process Chromium DevTools |
+| Linux | macOS | Action |
+|---|---|---|
+| `Ctrl+1` | `⌘1` | Jump to permanent **GitHub PRs** pin |
+| `Ctrl+2` | `⌘2` | Jump to permanent **Terminal** pin |
+| `Ctrl+T` | `⌘T` | New tab (in current folder) |
+| `Ctrl+W` | `⌘W` | Close active tab |
+| `Ctrl+Shift+T` | `⇧⌘T` | Reopen last closed tab |
+| `Ctrl+L` | `⌘L` | Focus address bar (omnibox) |
+| `Ctrl+B` | `⌘B` | Toggle left sidebar |
+| `Ctrl+Shift+F` | `⇧⌘F` | New folder in sidebar |
+| `Ctrl+Shift+P` | `⇧⌘P` | Toggle Window-in-Window PiP Mini Deck |
+| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | `⌘+` / `⌘-` / `⌘0` | Zoom in / Zoom out / Reset zoom to 100% |
+| `Ctrl+,` | `⌘,` | Open Settings (`rowser://settings`) |
+| `Ctrl+R` or `F5` | `⌘R` or `F5` | Reload active tab |
+| `Alt+Left` / `Alt+Right` | `⌥←` / `⌥→` | Back / Forward |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | `⌘Tab` / `⇧⌘Tab` (normally intercepted by the macOS app switcher) | Next / Previous tab |
+| `F12` or `Ctrl+Shift+I` | `F12` or `⇧⌘I` | Open in-process Chromium DevTools |
 
 ---
 

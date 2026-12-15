@@ -1,9 +1,34 @@
+use std::borrow::Cow;
+use std::sync::LazyLock;
+
+// Match the target OS used by match_global_shortcut, including cross-builds.
+// Format only built-in templates, before any user content or PTY output arrives.
+pub fn shortcut_labels(text: &str) -> Cow<'_, str> {
+    if !cfg!(target_os = "macos") {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(
+        text.replace("Ctrl+Shift+", "⇧⌘")
+            .replace("Ctrl+", "⌘")
+            .replace("Alt+Left", "⌥←")
+            .replace("Alt+Right", "⌥→")
+            .replace("Alt+", "⌥"),
+    )
+}
+
+// Cache the platform copy once, including labels in inline JS that redraws the UI.
+static SIDEBAR_HTML: LazyLock<Cow<'static, str>> =
+    LazyLock::new(|| shortcut_labels(include_str!("sidebar.html")));
+static TOOLBAR_HTML: LazyLock<Cow<'static, str>> =
+    LazyLock::new(|| shortcut_labels(include_str!("toolbar.html")));
+static NEWTAB_HTML: LazyLock<Cow<'static, str>> =
+    LazyLock::new(|| shortcut_labels(include_str!("newtab.html")));
+static PIP_BAR_HTML: LazyLock<Cow<'static, str>> =
+    LazyLock::new(|| shortcut_labels(include_str!("pip_bar.html")));
+static SETTINGS_HTML: LazyLock<Cow<'static, str>> =
+    LazyLock::new(|| shortcut_labels(include_str!("settings.html")));
+
 pub const SKIN_CSS: &str = include_str!("skin.css");
-pub const SIDEBAR_HTML: &str = include_str!("sidebar.html");
-pub const TOOLBAR_HTML: &str = include_str!("toolbar.html");
-pub const NEWTAB_HTML: &str = include_str!("newtab.html");
-pub const PIP_BAR_HTML: &str = include_str!("pip_bar.html");
-pub const SETTINGS_HTML: &str = include_str!("settings.html");
 pub const GITHUB_HTML: &str = include_str!("github.html");
 
 pub const APP_ICON_64_PNG: &[u8] = include_bytes!("../../assets/icon-64.png");
@@ -68,5 +93,31 @@ pub fn resolve_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
         | "/"
         | "" => Some(("text/html", NEWTAB_HTML.as_bytes())),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcut_hints_follow_the_target_platform() {
+        let mac = cfg!(target_os = "macos");
+        for (path, linux_hint, mac_hint) in [
+            ("/ui/sidebar.html", "Ctrl+2", "⌘2"),
+            ("/ui/toolbar.html", "Ctrl+0", "⌘0"),
+            ("/ui/toolbar.html", "Alt+Left", "⌥←"),
+            ("/ui/pip_bar.html", "Ctrl+Shift+P", "⇧⌘P"),
+            ("/newtab", "Ctrl+Shift+T", "⇧⌘T"),
+            ("/settings", "Ctrl++ / Ctrl+-", "⌘+ / ⌘-"),
+        ] {
+            let (_, bytes) = resolve_asset(path).unwrap();
+            let page = std::str::from_utf8(bytes).unwrap();
+            assert!(
+                page.contains(if mac { mac_hint } else { linux_hint }),
+                "{path}"
+            );
+            assert!(!page.contains(if mac { "Ctrl+" } else { "⌘" }), "{path}");
+        }
     }
 }
