@@ -155,7 +155,7 @@ impl WorkspaceStore {
             {
                 tab.folder_id = None;
             }
-            if tab.url != super::TERMINAL_URL || tab.is_permanent() {
+            if tab.url != super::TERMINAL_URL || tab.id == GITHUB_TAB_ID {
                 tab.terminal_cwd = None;
             }
             if tab.url.trim().is_empty() {
@@ -249,6 +249,43 @@ impl WorkspaceStore {
         );
         self.normalize_tab_container_orders(&None);
         GITHUB_TAB_ID.to_string()
+    }
+
+    /// Pin one dedicated terminal without opening a PTY or changing the active tab.
+    /// On upgrade reuse a plain, unfiled shell so its tab-bound Herdr link survives.
+    /// Never turn an ordinary navigation to the internal URL into a shell.
+    pub fn ensure_permanent_terminal_tab(&mut self) {
+        let existing = self
+            .state
+            .tabs
+            .iter()
+            .filter(|t| {
+                t.terminal_cwd.is_some()
+                    && t.url == super::TERMINAL_URL
+                    && (t.permanent || (t.folder_id.is_none() && t.custom_title.is_none()))
+            })
+            .min_by_key(|t| {
+                (
+                    !t.permanent,
+                    Some(&t.id) != self.state.active_tab_id.as_ref(),
+                    t.order,
+                )
+            });
+        let id = match existing {
+            Some(t) => t.id.clone(),
+            None => {
+                self.create_tab(Some(super::TERMINAL_URL.into()), None, false)
+                    .id
+            }
+        };
+        let tab = self.state.tabs.iter_mut().find(|t| t.id == id).unwrap();
+        tab.title = "Terminal".into();
+        tab.custom_title = None;
+        tab.folder_id = None;
+        tab.permanent = true;
+        tab.pinned = true;
+        tab.terminal_cwd
+            .get_or_insert_with(|| std::env::var("HOME").unwrap_or_else(|_| "/".into()));
     }
 
     /// Creates a new tab at the end of `folder_id` (or unfiled if `folder_id` is `None` or invalid).
@@ -1145,7 +1182,14 @@ impl WorkspaceStore {
             .filter(|(_, t)| t.pinned)
             .map(|(idx, t)| (t.order, idx, t.id.as_str()))
             .collect();
-        pinned.sort_by_key(|&(order, idx, _)| (order, idx));
+        pinned.sort_by_key(|&(order, idx, id)| {
+            (
+                id != GITHUB_TAB_ID,
+                !self.state.tabs[idx].permanent,
+                order,
+                idx,
+            )
+        });
         result.extend(pinned.into_iter().map(|(_, _, id)| id.to_string()));
 
         // 2. Non-pinned tabs in folder tree (DFS preorder)
@@ -1859,6 +1903,50 @@ mod tests {
         assert_eq!(tab.terminal_cwd.as_deref(), Some("/tmp"));
         assert_eq!(tab.display_title(), "Agent");
         assert!(tab.folder_id.is_none());
+    }
+
+    #[test]
+    fn permanent_terminal_keeps_its_identity_and_precedes_user_pins() {
+        let mut store = WorkspaceStore::new_default();
+        let gh = store.ensure_permanent_github_tab();
+        let ordinary = store.create_tab(Some(crate::model::TERMINAL_URL.into()), None, false);
+        store.pin_tab(&ordinary.id, true);
+        let shell = store.create_terminal(None, "/tmp".into());
+        store.ensure_permanent_terminal_tab();
+        assert_eq!(store.active_tab().unwrap().id, shell);
+        let other = store.create_terminal(None, "/".into());
+        let mut store = WorkspaceStore::from_state(store.state);
+        store.ensure_permanent_terminal_tab();
+        assert_eq!(store.active_tab().unwrap().id, other);
+        assert_eq!(
+            &store.display_order_tab_ids()[..3],
+            &[gh, shell.clone(), ordinary.id.clone()]
+        );
+        assert!(store.tab(&ordinary.id).unwrap().terminal_cwd.is_none());
+        assert_eq!(
+            store.tab(&shell).unwrap().terminal_cwd.as_deref(),
+            Some("/tmp")
+        );
+        assert!(!store.pin_tab(&shell, false));
+        assert!(!store.move_tab(&shell, None, None));
+        assert!(!store.rename_tab(&shell, "changed"));
+        assert!(store.duplicate_tab(&shell).is_none());
+        assert!(store.close_tab(&shell).closed_tab.is_none());
+        assert!(store.close_tab(&other).closed_tab.is_some());
+    }
+
+    #[test]
+    fn fresh_terminal_pin_leaves_named_shell_and_active_tab_alone() {
+        let mut store = WorkspaceStore::new_default();
+        let pi = store.create_terminal(None, "/tmp".into());
+        store.rename_tab(&pi, "Pi");
+        store.ensure_permanent_terminal_tab();
+        store.ensure_permanent_terminal_tab();
+        assert_eq!(store.active_tab().unwrap().display_title(), "Pi");
+        let pins: Vec<_> = store.state.tabs.iter().filter(|t| t.permanent).collect();
+        assert_eq!(pins.len(), 1);
+        assert!(pins[0].pinned && pins[0].terminal_cwd.is_some());
+        assert_eq!(pins[0].title, "Terminal");
     }
 
     #[test]

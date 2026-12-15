@@ -333,7 +333,7 @@
       font-weight: 500;
     }
 
-    .pinned-card.permanent-gh {
+    .pinned-card.permanent {
       grid-column: 1 / -1;
       border-color: rgba(var(--neon-primary-rgb), 0.25);
       background: linear-gradient(
@@ -343,11 +343,11 @@
       );
     }
 
-    .pinned-card.permanent-gh:hover {
+    .pinned-card.permanent:hover {
       border-color: rgba(var(--neon-primary-rgb), 0.55);
     }
 
-    .pinned-card.permanent-gh.active {
+    .pinned-card.permanent.active {
       border-color: var(--neon-primary);
       box-shadow: 0 0 12px rgba(var(--neon-primary-rgb), 0.22);
     }
@@ -1247,7 +1247,7 @@
     /* Beveled Winamp Hardware Deck Controls */
     .deck-controls {
       display: grid;
-      grid-template-columns: 1fr .8fr 1.2fr 26px;
+      grid-template-columns: 1fr .8fr 1.2fr .6fr 26px;
       gap: 4px;
     }
 
@@ -1274,12 +1274,14 @@
       display: block;
     }
 
-    @media (max-width: 300px) {
+    @media (max-width: 350px) {
       .deck-btn:not(#btn-reopen) svg { display: none; }
       .deck-btn { letter-spacing: 0; }
     }
-    @media (max-width: 240px) {
-      .deck-btn { font-size: 9px; }
+    @media (max-width: 260px) {
+      .deck-controls { grid-template-columns: 1fr 1fr 26px; }
+      #btn-new-terminal { grid-row: 2; }
+      #btn-new-pi { grid-row: 2; grid-column: 2 / 4; }
     }
 
     .deck-btn:disabled {
@@ -1556,6 +1558,9 @@
           </svg>
           <span>+ Terminal</span>
         </button>
+        <button id="btn-new-pi" class="deck-btn cyber-btn" title="Start Pi with Rowser browser tools in a new terminal" aria-label="Start Pi">
+          <span>+ Pi</span>
+        </button>
         <button id="btn-reopen" class="deck-btn cyber-btn" title="Reopen Closed Tab (Ctrl+Shift+T)" aria-label="Reopen Closed Tab" disabled>
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
             <path d="M3.5 6.5H7M3.5 6.5V3"/>
@@ -1665,7 +1670,7 @@
       function isPermanentGithubTab(tab) {
         return Boolean(
           tab &&
-          (tab.permanent || (tab.url && tab.url.toLowerCase().startsWith("rowser://github")))
+          (tab.id === 'tab-github-permanent' || tab.url?.toLowerCase().startsWith('rowser://github'))
         );
       }
 
@@ -2087,6 +2092,9 @@
           tabsByFolder.get(fid).push(t);
         }
 
+        // Folder pins have independent order numbers; keep both built-ins above them.
+        const pinRank = t => isPermanentGithubTab(t) ? 0 : t.permanent ? 1 : 2;
+        pinnedTabs.sort((a, b) => pinRank(a) - pinRank(b));
         return { byId, childrenByParent, tabsByFolder, pinnedTabs };
       }
 
@@ -2387,6 +2395,7 @@
             const rt = state.runtime && state.runtime[tab.id];
             const isUnloaded = rt && rt.loaded === false && !rt.is_loading;
             const isPermanentGh = isPermanentGithubTab(tab);
+            const permanent = tab.permanent || isPermanentGh;
             let ghBadgeHtml = "";
             if (isPermanentGh && state.github && state.github.status === "ready") {
               const myN = state.github.my_pr_count || 0;
@@ -2409,7 +2418,7 @@
               ghBadgeHtml = readyBadge + '<span class="' + badgeCls + '" title="' + myN + ' open PRs, ' + reqN + ' review requested, ' + revN + ' total in review queue">' + label + '</span>';
             }
             return (
-              '<div class="pinned-card' + (isPermanentGh ? " permanent-gh" : "") + (isActive ? " active" : "") + (isUnloaded && !isPermanentGh ? " unloaded" : "") + '" data-tab-id="' + escapeHtml(tab.id) + '" title="' + escapeHtml(getTabTooltip(tab, title)) + '">' +
+              '<div class="pinned-card' + (permanent ? " permanent" : "") + (isActive ? " active" : "") + (isUnloaded && !permanent ? " unloaded" : "") + '" data-tab-id="' + escapeHtml(tab.id) + '" title="' + escapeHtml(getTabTooltip(tab, title)) + '">' +
                 renderFaviconHtml(tab) +
                 renderTabTitleHtml(tab, title) +
                 ghBadgeHtml +
@@ -2718,6 +2727,13 @@
         const tab = state.tabs.find((t) => t.id === tabId);
         if (!tab) return;
 
+        if (tab.permanent && tab.terminal_cwd != null) {
+          ctxMenu.innerHTML =
+            '<button type="button" class="ctx-item" data-ctx="new-terminal">New Terminal</button>' +
+            '<button type="button" class="ctx-item" data-ctx="new-pi">Start Pi</button>';
+          positionContextMenu(x, y);
+          return;
+        }
         if (isPermanentGithubTab(tab)) {
           ctxMenu.innerHTML =
             '<button type="button" class="ctx-item" data-ctx="gh-refresh" data-id="' + escapeHtml(tab.id) + '">' +
@@ -2856,10 +2872,13 @@
 
       // Event Listeners: Header
       btnNewFolder.addEventListener("click", () => openInlineFolderCreator(null));
-      document.getElementById("btn-new-terminal").addEventListener("click", () => {
-        const active = state.tabs.find(t => t.id === state.active_tab_id);
-        sendCmd({ type: "create_terminal", folder_id: active?.folder_id ?? null });
-      });
+      for (const kind of ["terminal", "pi"]) {
+        document.getElementById(`btn-new-${kind}`).addEventListener("click", event => {
+          if (!event.isTrusted) return;
+          const active = state.tabs.find(t => t.id === state.active_tab_id);
+          sendCmd({ type: "create_terminal", folder_id: active?.folder_id ?? null, pi: kind === "pi" });
+        });
+      }
       btnNewTab.addEventListener("click", () => {
         sendCmd({ type: "create_tab", url: null, folder_id: null, activate: true });
       });
@@ -2985,7 +3004,7 @@
         if (tabEl) {
           const tid = tabEl.getAttribute("data-tab-id");
           const tab = state.tabs.find((t) => t.id === tid);
-          if (isPermanentGithubTab(tab)) return;
+          if (tab?.permanent || isPermanentGithubTab(tab)) return;
           e.preventDefault();
           sendCmd({ type: "close_tab", tab_id: tid });
         }
@@ -3004,7 +3023,7 @@
         if (tabEl) {
           const tid = tabEl.getAttribute("data-tab-id");
           const tab = state.tabs.find((t) => t.id === tid);
-          if (isPermanentGithubTab(tab)) return;
+          if (tab?.permanent || isPermanentGithubTab(tab)) return;
           e.stopPropagation();
           startRenameTab(tid);
         }
@@ -3153,6 +3172,10 @@
           case "tab-close":
             sendCmd({ type: "close_tab", tab_id: id });
             closeContextMenu();
+            break;
+          case "new-terminal":
+          case "new-pi":
+            sendCmd({ type: "create_terminal", folder_id: null, pi: action === "new-pi" });
             break;
           case "gh-refresh":
             sendCmd({ type: "github_refresh" });

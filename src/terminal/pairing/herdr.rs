@@ -1,0 +1,233 @@
+//! Discover the focused workspace on the local default server. The renderer
+//! gets a display name and opaque choice, never a socket path or Pi link.
+use super::*;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
+
+const EXTENSION: &[u8] = include_bytes!("../../../integrations/pi/rowser.ts");
+const UNAVAILABLE: &str = "No local Herdr workspace found. Run herdr in this terminal, focus a workspace and try again. For another server, use Browser access and pair manually.";
+const CHANGED: &str = "Herdr changed. Open Connect agents again to check the workspace.";
+const INSTALL: &str = "Could not install the Pi extension. Check ~/.pi/agent/extensions/rowser.ts. Rowser won't overwrite a different copy.";
+const SAVE: &str =
+    "Could not save the workspace link. Check permissions on ~/.pi/agent/rowser-herdr.";
+
+type Result<T> = std::result::Result<T, &'static str>;
+
+#[derive(Deserialize)]
+struct Workspace {
+    workspace_id: String,
+    #[serde(default)]
+    label: Option<String>,
+    focused: bool,
+}
+
+pub struct Target {
+    socket: PathBuf,
+    agent: PathBuf,
+    workspace: Workspace,
+    key: String,
+    choice: String,
+    install: bool,
+}
+
+// Keep in sync with workspace() in integrations/pi/rowser.ts. Node uses 0
+// when the filesystem has no birth time. A replacement server must not
+// inherit the previous generation's workspace IDs.
+fn key(path: &Path, id: &str) -> Result<String> {
+    let meta = fs::symlink_metadata(path).map_err(|_| UNAVAILABLE)?;
+    if !meta.file_type().is_socket() || meta.uid() != unsafe { libc::getuid() } {
+        return Err(UNAVAILABLE);
+    }
+    let birth = meta
+        .created()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    Ok(verifier(&format!(
+        "{}\0{}:{}:{}\0{}",
+        path.to_str().ok_or(UNAVAILABLE)?,
+        meta.dev(),
+        meta.ino(),
+        birth,
+        id
+    )))
+}
+
+fn extension_missing(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+        Ok(m)
+            if m.is_file()
+                && m.len() == EXTENSION.len() as u64
+                && fs::read(path).is_ok_and(|data| data == EXTENSION) =>
+        {
+            Ok(false)
+        }
+        _ => Err(INSTALL),
+    }
+}
+
+impl Target {
+    pub fn discover() -> Receiver<Result<Self>> {
+        let (tx, rx) = mpsc::channel();
+        // Never wait for Herdr (or run a shell/CLI) on the browser UI thread.
+        let _ = std::thread::Builder::new()
+            .name("rowser-herdr".into())
+            .spawn(move || {
+                let Some(home) = std::env::home_dir() else {
+                    return;
+                };
+                let socket = home.join(".config/herdr/herdr.sock");
+                let _ = tx.send(Self::lookup(socket, home.join(".pi/agent")));
+            });
+        rx
+    }
+
+    fn lookup(socket: PathBuf, agent: PathBuf) -> Result<Self> {
+        let generation = key(&socket, "")?;
+        let mut stream = UnixStream::connect(&socket).map_err(|_| UNAVAILABLE)?;
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .map_err(|_| UNAVAILABLE)?;
+        stream
+            .set_write_timeout(Some(Duration::from_secs(1)))
+            .map_err(|_| UNAVAILABLE)?;
+        stream
+            .write_all(
+                b"{\"id\":\"rowser:workspaces\",\"method\":\"workspace.list\",\"params\":{}}\n",
+            )
+            .map_err(|_| UNAVAILABLE)?;
+        let mut line = String::new();
+        BufReader::new(stream.take(1024 * 1024))
+            .read_line(&mut line)
+            .map_err(|_| UNAVAILABLE)?;
+        let mut reply: Value = serde_json::from_str(&line).map_err(|_| UNAVAILABLE)?;
+        if reply["id"] != "rowser:workspaces" || reply["result"]["type"] != "workspace_list" {
+            return Err(UNAVAILABLE);
+        }
+        let list: Vec<Workspace> = serde_json::from_value(reply["result"]["workspaces"].take())
+            .map_err(|_| UNAVAILABLE)?;
+        let mut focused = list.into_iter().filter(|w| w.focused);
+        let workspace = focused.next().ok_or(UNAVAILABLE)?;
+        if focused.next().is_some() || !valid_workspace(&workspace.workspace_id) {
+            return Err(UNAVAILABLE);
+        }
+        let workspace_key = key(&socket, &workspace.workspace_id)?;
+        if generation != key(&socket, "")? {
+            return Err(CHANGED);
+        }
+        let install = extension_missing(&agent.join("extensions/rowser.ts"))?;
+        Ok(Self {
+            socket,
+            agent,
+            workspace,
+            key: workspace_key,
+            choice: Uuid::new_v4().to_string(),
+            install,
+        })
+    }
+
+    pub fn description(&self) -> Value {
+        json!({"choice":self.choice,"id":self.workspace.workspace_id,"label":self.workspace.label,"install":self.install})
+    }
+
+    pub fn connect(self, choice: &str, pairing: &mut Pairing) -> Result<()> {
+        let id = &self.workspace.workspace_id;
+        if self.choice != choice || pairing.paired() || key(&self.socket, id)? != self.key {
+            return Err(CHANGED);
+        }
+        let dir = self.agent.join("rowser-herdr");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|_| SAVE)?;
+        let meta = fs::symlink_metadata(&dir).map_err(|_| SAVE)?;
+        if !meta.is_dir() || meta.uid() != unsafe { libc::getuid() } || meta.mode() & 0o077 != 0 {
+            return Err(SAVE);
+        }
+        let extensions = self.agent.join("extensions");
+        let extension = extensions.join("rowser.ts");
+        if extension_missing(&extension)? {
+            if !self.install {
+                return Err(CHANGED);
+            }
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&extensions)
+                .map_err(|_| INSTALL)?;
+            let mut file = tempfile::NamedTempFile::new_in(&extensions).map_err(|_| INSTALL)?;
+            file.write_all(EXTENSION).map_err(|_| INSTALL)?;
+            file.persist_noclobber(extension).map_err(|_| INSTALL)?;
+        }
+        // Publish the same private file Pi already checks on each request.
+        // Stage it before recording the verifier; roll back on publish failure.
+        let mut file = tempfile::NamedTempFile::new_in(&dir).map_err(|_| SAVE)?;
+        let token = Uuid::new_v4().to_string();
+        serde_json::to_writer(&mut file, &json!({"token":token,"route":pairing.path}))
+            .map_err(|_| SAVE)?;
+        pairing.link(&token, Some(id)).map_err(|_| SAVE)?;
+        if file
+            .persist(dir.join(format!("{}.json", self.key)))
+            .is_err()
+        {
+            let _ = pairing.forget();
+            return Err(SAVE);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+
+    pub(in crate::terminal::pairing) fn focused(root: &Path, listener: &UnixListener) -> Target {
+        let server = listener.try_clone().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut client, _) = server.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&client).read_line(&mut line).unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["method"], "workspace.list");
+            writeln!(
+                client,
+                "{}",
+                json!({"id":request["id"], "result":{"type":"workspace_list","workspaces":[
+                    {"workspace_id":"w2", "focused":false},
+                    {"workspace_id":"w9", "focused":true,"label":"Rowser"}
+                ]}})
+            )
+            .unwrap();
+        });
+        let target = Target::lookup(root.join("herdr.sock"), root.join(".pi/agent")).unwrap();
+        handle.join().unwrap();
+        assert_eq!(target.description()["id"], "w9");
+        target
+    }
+
+    #[test]
+    fn reject_unconfirmed_or_replaced_server_and_preserve_custom_extension() {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let root = root.path();
+        let socket = root.join("herdr.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let mut pairing = Pairing::restore(&root.join("terminal-links"), "tab", "test");
+        let target = focused(root, &listener);
+        assert_eq!(target.connect("wrong", &mut pairing), Err(CHANGED));
+        assert!(!root.join(".pi").exists());
+        let target = focused(root, &listener);
+        let choice = target.choice.clone();
+        fs::remove_file(&socket).unwrap();
+        let replacement = UnixListener::bind(socket).unwrap();
+        assert_eq!(target.connect(&choice, &mut pairing), Err(CHANGED));
+        let target = focused(root, &replacement);
+        let choice = target.choice.clone();
+        let path = root.join(".pi/agent/extensions/rowser.ts");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "custom").unwrap();
+        assert_eq!(target.connect(&choice, &mut pairing), Err(INSTALL));
+        assert!(!pairing.paired());
+        assert_eq!(fs::read_to_string(path).unwrap(), "custom");
+    }
+}

@@ -4,26 +4,41 @@
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
   <title>Terminal</title>
+  <link rel="stylesheet" href="skin.css">
   <link rel="stylesheet" href="xterm.css">
   <style>
     * { box-sizing: border-box; }
-    body { margin: 0; height: 100vh; display: flex; flex-direction: column; color: #cfd9e6; background: #0b0f16; font: 12px system-ui, sans-serif; color-scheme: dark; }
-    header, footer { display: flex; align-items: center; gap: 12px; padding: 8px 14px; background: #131923; }
+    body { margin: 0; height: 100vh; display: flex; flex-direction: column; color: var(--text-primary); background: var(--chassis-bg); font: 12px system-ui, sans-serif; color-scheme: dark; }
+    header, footer { display: flex; align-items: center; gap: 12px; padding: 8px 14px; background: var(--chassis-panel); }
     header { border-bottom: 1px solid #273141; }
     footer { border-top: 1px solid #273141; font-size: 11px; color: #9eaec2; }
     code, #cwd { font: 12px ui-monospace, monospace; }
     #cwd, #access { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
     #cwd { flex: 1; }
-    #access { max-width: 50%; }
+    #access { max-width: 42%; }
+    #agents { color: var(--lcd-text); white-space: nowrap; }
+    #agents.linked { color: #67eeb5; }
+    #agentInfo { margin-top: 10px; padding: 10px; background: #0b0f16; border-radius: 5px; overflow-wrap: anywhere; }
+    #workspaceName { color: var(--lcd-text); }
+    #options #agentNote { margin-bottom: 0; }
+    #options #agentNote.error { color: #ffda96; }
+    #options.connecting #scopes button { border-color: #397485; }
     #access.shared { color: #67eeb5; border-color: #337459; background: #143229; }
-    #prompt, code { color: #6fddf3; }
+    #prompt, code { color: var(--lcd-text); }
     #screen { flex: 1; min-height: 0; margin: 10px 4px 6px 12px; }
     button { background: #202b39; border: 1px solid #394657; border-radius: 5px; color: inherit; font: inherit; padding: 5px 9px; cursor: pointer; }
-    button:hover { background: #2c394b; border-color: #68cde2; }
+    button:hover { background: var(--btn-hover); border-color: var(--neon-primary); }
     #options { position: fixed; inset: 44px 12px auto auto; margin: 0; width: min(350px, calc(100vw - 24px)); background: #151d29; border: 1px solid #394657; border-radius: 9px; padding: 16px; box-shadow: 0 10px 28px #0009; }
     #options button { width: 100%; text-align: left; margin-top: 6px; padding: 9px; overflow-wrap: anywhere; }
     #options p { color: #b4c2d5; line-height: 1.5; margin: 6px 0; }
     #state { margin-left: auto; color: #f5cf89; }
+    #options label { display: block; margin: 10px 0; }
+    #options { max-height: calc(100vh - 60px); overflow-y: auto; }
+    #pi { border-top: 1px solid #394657; padding-top: 10px; margin-top: 12px; }
+    #pin { width: 100%; font: inherit; color: #6fddf3; background: #0b0f16; padding: 7px; border: 1px solid #394657; user-select: text; }
+    #approval { background: #302617; padding: 10px 14px; color: #ffda96; }
+    #approval bdi { display: block; overflow-wrap: anywhere; max-height: 18vh; overflow: auto; white-space: pre-wrap; margin: 6px 0; }
+    #allow { border-color: #f5cf89; }
     #options small { display: block; margin-top: 4px; color: #9eaec2; }
   </style>
   <script defer src="xterm.js"></script>
@@ -33,19 +48,44 @@
 <body>
   <header>
     <code id="prompt">&gt;_</code><span id="cwd">Starting terminal…</span>
+    <button id="agents" popovertarget="options" disabled>Connect agents</button>
     <button id="access" popovertarget="options" disabled>Browser access: Off</button>
     <button id="revoke" hidden>Stop sharing</button>
     <button id="restart" hidden>Start new shell</button>
   </header>
   <section id="options" popover>
-    <strong>Share read-only browser context</strong>
-    <p>Programs in this shell can read titles, URLs, page text and selections. Only share pages you trust the agent to see.</p>
+    <strong id="accessTitle">Browser access</strong>
+    <section id="agentInfo" hidden aria-live="polite">
+      <strong id="workspaceName"></strong>
+      <p id="agentNote"></p>
+    </section>
+    <div id="scopes">
+    <p>All programs in this shell can read shared pages and inspect controls. Choose optional permissions, then select a scope below.</p>
+    <label><input type="checkbox" id="screenshots"> Capture viewport screenshots</label>
+    <label><input type="checkbox" id="control"> Allow scrolling, waking tabs and requesting actions</label>
+    <p>Reading a sleeping tab with control on loads it in the background. New tabs, clicks, typing, keys, reloads and navigation require approval. Actions can submit forms or change data.</p>
+    <strong hidden id="shareLabel">Connect and share:</strong>
     <button id="page" hidden>Last web tab: <bdi></bdi><small></small></button>
     <button id="folder">This folder</button>
     <button id="workspace">All web tabs</button>
     <p>Folder and workspace access include future web tabs. Sharing ends when this shell closes.</p>
+    </div>
+    <div id="pi">
+      <strong>Persistent Pi access</strong>
+      <p id="pairNote"></p>
+      <input hidden id="pin" readonly aria-label="One-time Pi pairing code" spellcheck="false">
+      <button hidden id="herdr">Link Herdr workspace<small>All Pi panes in one workspace · until disconnected</small></button>
+      <button hidden id="invite">Pair Pi<small>One process · up to 24 hours</small></button>
+      <button hidden id="pause">Pause sharing · keep Herdr linked</button>
+      <button hidden id="unpair">Disconnect Pi</button>
+    </div>
+  </section>
+  <section id="approval" hidden role="alert">
+    <strong>Allow this browser action?</strong>
+    <bdi id="target"></bdi><bdi id="description"></bdi>
+    <button id="deny">Decline</button> <button id="allow">Allow once</button>
   </section>
   <main id="screen"></main>
-  <footer><span>Agent commands: &nbsp;<code>rowser tabs</code> · <code>rowser read [ID]</code> · <code>rowser selection [ID]</code></span><span id="state" role="status"></span></footer>
+  <footer><span>Agent commands: &nbsp;<code>rowser status</code> · <code>rowser snapshot</code> · <code>rowser help</code></span><span id="state" role="status"></span></footer>
 </body>
 </html>

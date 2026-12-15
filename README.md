@@ -37,27 +37,84 @@
 
 ## Terminal tabs and browser context
 
-Click **+ Terminal** for a login shell in the active tab's sidebar folder, or right-click a folder and choose **New Terminal in Folder**. Rename, drag, pin and switch terminals like other tabs. The folder organizes tabs; it is not a filesystem path. Shells start in your home directory, or inherit the active terminal's last observed directory. Use `cd` to enter a project.
+Click the full-width **Terminal** pin under **GitHub PRs** to open or return to your main shell. On upgrade, Rowser reuses a plain, unfiled terminal when available, retaining its directory and Herdr link. The permanent pin cannot be closed or unpinned. Use **+ Terminal** for additional shells in the active tab's sidebar folder, or right-click a folder and choose **New Terminal in Folder**. Rename, drag, pin and close these additional terminals like other tabs. The folder organizes tabs; it is not a filesystem path. Shells start in your home directory, or inherit the active terminal's last observed directory. Use `cd` to enter a project.
 
 Rowser uses your OS account's default shell as an interactive login shell, even if the browser was launched from a different shell. Zsh loads your normal `.zshrc`, so Oh My Zsh themes, plugins and aliases work without a separate setup. Rowser does not source or modify your dotfiles itself.
 
-When launched from Ghostty, or from the desktop with a Ghostty config present, Rowser asks Ghostty for its resolved colors, font and cursor settings as each shell starts. Installed Nerd Fonts are used as fallbacks for prompt symbols. Ghostty's bundled fonts aren't necessarily available to Rowser. If Ghostty isn't available, Rowser keeps its built-in terminal palette. Start a new shell to pick up theme changes.
+Terminal colors follow Rowser’s active skin, including live skin changes. Ghostty can supply font and cursor settings, but not the palette. Installed Nerd Fonts are used as fallbacks for prompt symbols. For Herdr to use the host terminal palette, set `name = "terminal"` in `[theme]` in `~/.config/herdr/config.toml` and run `herdr server reload-config`. This preference applies to all Herdr clients; Rowser does not edit the config.
 
 Switching tabs or sleeping background pages leaves jobs running. Closing a terminal ends its PTY. **Reopen** and workspace restore start a fresh shell in the last recorded directory, not the old process. Rowser does not save terminal output or replay commands; normal shell history settings still apply.
 
-### Let an agent read a web page
+### Let a terminal agent use shared web tabs
 
 1. Select text in a browser tab, then switch to a terminal.
-2. Click **Browser access**. Choose the last web tab, the terminal's direct folder (or Unfiled), or all web tabs. Access starts **off** and can be revoked with **Stop sharing**. A single-page grant is tied to that tab and URL. Folder grants follow direct membership and end if the terminal moves to another folder. New shells always start with sharing off.
+2. Click **Browser access**. Optional: check **Capture viewport screenshots** or **Allow scrolling, waking tabs and requesting actions**. Then choose the last web tab, the terminal's direct folder (or Unfiled), or all web tabs. Re-select the scope to apply changed options. Sharing defaults to read-only. **Stop sharing** cancels pending requests. A single-page grant is tied to that tab and URL. Folder grants follow direct membership and end if the terminal moves to another folder. New shells always start with sharing off.
 3. In the terminal, try `rowser selection`, or tell a shell-capable agent: *Run `rowser selection` and compare the selected error with the current checkout.* No agent-specific plugin is required. If your shell replaces `PATH`, use `"$ROWSER_CLI"` instead of `rowser`.
 
 ```sh
+rowser status          # test the live connection, even when sharing is off
 rowser tabs            # JSON: shared HTTP(S) tab IDs, titles, URLs and load state
+rowser recent          # shared open tabs viewed this run, most recent first
 rowser selection       # selected text in the last web tab (up to 16k characters)
 rowser read tab_abc    # selection and page text (up to 64k characters) for a shared ID
 ```
 
-Both `read` and `selection` accept an optional ID. Without one they use the single shared page or the most recently viewed web tab if it is in scope. Open sleeping pages before reading them. Reads use the main document, not screenshots, cookies or browser storage. The bridge does not navigate, click, type or execute agent-provided scripts.
+```sh
+rowser snapshot                  # visible text, scroll state and up to 120 controls with refs
+rowser screenshot --output view.png  # new file only; viewport, not the desktop
+rowser scroll down 600
+rowser fill @abc123-1 'Example'   # substitute a ref from the latest snapshot
+rowser click @abc123-2
+rowser new-tab https://docs.new/     # returns a background tab ID
+rowser snapshot tab_abc              # use that ID, including after redirects
+rowser insert @abc123-1 'Hello' tab_abc  # insert at caret; fill replaces instead
+rowser press @abc123-1 Mod+B tab_abc     # Cmd on macOS, Control on Linux
+rowser navigate https://example.com/
+rowser reload
+```
+
+Use `rowser help` for optional tab IDs. Omit the ID to use the single shared page or the most recently viewed open tab in scope. With control on, requesting a sleeping shared tab loads it in the background. Listing tabs alone never wakes them. If it redirects, check the new URL and take another snapshot. Reads and snapshots include accessible same-origin frames (up to 24 documents), not cross-origin frames. Nested controls have a `frame` path and use the same @refs. After opening a dropdown, take a fresh snapshot: menu items and listbox options take priority over background controls. Scrolling a fixed-height app targets the scrollable panel under the center of the viewport. References expire after another snapshot of that page or navigation. Click, fill, insert, press, new-tab, navigate and reload require **Allow once** in the terminal; scroll and automatic wake need control permission but no separate confirmation. New tabs require folder or all-tabs sharing and don't change the active tab. Use the returned ID explicitly. Requests for navigation and native input are not proof of success: check the tab list, snapshot or screenshot before retrying. Don't send secrets. `insert` takes up to 16,000 characters; `press` accepts Enter, Tab, Escape, Space, arrows, Home, End, Backspace, Delete, Shift variants and Mod+A/B/I/U/Z or Mod+Shift+Z. No OS-wide keys or clipboard commands. The bridge accepts fixed commands, not scripts.
+
+**Connection check:** The footer reports the last request, not just the sharing scope. Run `rowser status` in the agent's shell. A persistent Herdr or tmux server can retain a previous terminal's environment. For CLI-only agents start a fresh Rowser shell (or `herdr --no-session`). Do not copy grants between shells.
+
+### Native Pi tools and persistent panes
+
+On Linux and macOS, install and configure the **Pi coding agent** on your login shell's `PATH` as usual. Rowser includes the integration in its executable. It does not install Pi. **+ Pi** works without changing your global Pi configuration; **Connect agents** can install the bundled extension for persistent Herdr panes.
+
+1. Click **+ Pi** next to **+ Terminal** in the sidebar. This starts a fresh Pi process in a dedicated terminal, outside any previous Herdr or tmux server. **Connected · sharing off** means the integration is working but cannot yet see web content.
+2. In that terminal's **Browser access** menu choose optional permissions, then select a page, folder or all web tabs. Ask Pi *Which tabs can you see?* or run `/rowser` to check access. No pairing or reload is needed for a fresh launch.
+3. Pi checks permission metadata before each prompt so the agent knows when sharing changes. Titles, URLs, page content and screenshots aren't automatically attached.
+
+Typing `pi` in **+ Terminal** also uses a terminal-local launcher if it is first on `PATH`. Use **+ Pi** if shell startup replaces `PATH`, an alias overrides `pi`, or `/tmp` is mounted `noexec`. `pi --no-extensions` opts out. A manually installed `extensions/rowser.ts` takes precedence; keep it up to date or remove that copy to use the bundled version. Workspace restore starts ordinary shells, not saved commands.
+
+Pi started inside Rowser discovers `rowser_status`, `rowser_tabs` (including recent), `rowser_read` (including selection), `rowser_snapshot`, `rowser_screenshot`, `rowser_scroll`, `rowser_click`, `rowser_fill`, `rowser_insert`, `rowser_press`, `rowser_new_tab`, `rowser_navigate` and `rowser_reload`. These use the local socket directly. Screenshots arrive as image attachments without temporary files.
+
+#### Persistent Herdr workspace
+
+1. In **+ Terminal**, run `herdr` normally and focus the workspace you want to use.
+2. Click **Connect agents** in the terminal header. Check the workspace name and ID. Rowser asks the default local server (`~/.config/herdr/herdr.sock`) which workspace is focused when the menu opens. It does not follow subsequent focus changes. If the name is wrong, close the menu, focus the right workspace and reopen it.
+3. Choose optional permissions, then click **Last web tab**, **This folder** (or **All unfiled web tabs**), or **All web tabs**. This authorizes the shell and all Pi panes in the displayed workspace, replacing its previous terminal link. Opening the menu alone grants nothing.
+4. Ask Pi *Which tabs can you see?* The header changes from **linked** to **connected** once Pi contacts Rowser. This indicates a successful request, not a live pane count. No code, slash command or Herdr restart is needed.
+
+If `~/.pi/agent/extensions/rowser.ts` is missing, the menu tells you that connecting will install it. Start Pi after connecting on first use, or reload Pi instances that did not have the extension. Rowser never overwrites a different copy. Once loaded, Pi looks up the link on every request, including after detaching and reattaching. After restarting Rowser, open the **same terminal tab** and choose a scope again. Sharing never turns itself on.
+
+**Manual fallback** for a different local server: use the current `integrations/pi/rowser.ts` in `~/.pi/agent/extensions/`, choose a sharing scope in **Browser access**, then reopen the menu and click **Link Herdr workspace**. In one Pi pane run `/rowser pair`, paste the two-minute code into the dialog (never chat) and confirm the workspace ID.
+
+**Pause sharing** keeps the workspace linked. **Disconnect Herdr workspace** revokes the link but leaves direct shell access alone. **Stop sharing** revokes both. A terminal can link to one workspace or one Pi process. A process-only pairing takes precedence in that Pi instance. Unlike the single-process link, a workspace link has no 24-hour timeout.
+
+The extension saves a private link file (0600) in `~/.pi/agent/rowser-herdr/` (0700), keyed by local Herdr server socket generation and workspace ID, not by project path or workspace name. Treat these files as private; do not sync them. Disconnecting invalidates the saved credential. If the **Herdr server itself** is replaced, disconnect the old link and link again: short workspace IDs can be reused. Native Pi tools in Herdr do not fall back to the server’s inherited shell permissions. This does not change what the shell or `rowser` CLI inherited, and is not isolation from other software running as your user.
+
+#### Pair just one Pi process
+
+**Reconnect a running Herdr or tmux pane:** These instructions are only for agents that outlive their original terminal. If Pi was launched outside Rowser and lacks `/rowser`, load `integrations/pi/rowser.ts` as a Pi extension first (e.g. `pi -e /absolute/path/to/rowser/integrations/pi/rowser.ts`).
+
+1. In the Rowser terminal header, choose **Browser access**, select permissions and a scope. Open **Browser access** again and click **Pair Pi**.
+2. Run `/rowser pair` in interactive Pi. Paste the one-time code into the dialog, **not into chat**. Codes expire in two minutes. A paired Pi gets the same access and approval checks as this terminal's shell.
+3. On a Rowser restart, reopen the **same terminal tab** and choose a sharing scope again. The running Pi process finds that tab's new socket on its next request. Browser access always starts off; a link never enables it. No other terminal is selected automatically.
+
+**Disconnect Pi** removes the link without changing direct shell access. **Stop sharing** also removes the link. Only one Pi instance can pair per terminal, for at most 24 hours. The token lives in the running Pi extension, not in chat, workspace state or shell configuration. Rowser stores a verifier, expiry and socket locator under `terminal-links/` in its data directory. If Pi itself restarts or reloads, disconnect the old link in Rowser before pairing again. Pairing does not modify the multiplexer environment or repair `rowser` commands in stale shells.
+
+To run the optional clean-launch and reconnect tests with an npm installation of Pi, use `PI_ROOT="$(npm root -g)/@earendil-works/pi-coding-agent" cargo test --release -- --include-ignored` with the usual `CEF_PATH`.
 
 **Trust boundary:** sharing applies to programs in this shell, not just a specific agent. Page text and URLs can contain private data or misleading instructions. Grant only what the agent needs. The per-terminal Unix socket is local to your OS account; this is not a sandbox for local processes. A shell has your normal computer permissions, and an agent may send what it reads to its provider. Revocation cannot recall data already read.
 

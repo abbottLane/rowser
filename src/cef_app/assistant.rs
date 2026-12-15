@@ -790,12 +790,26 @@ pub fn spawn_agy_turn(
     handle
 }
 
+// Keep the encoded viewport in memory until the caller has rechecked its permissions.
+type ViewportCallback = Box<dyn FnOnce(Option<String>) + Send>;
+
+pub fn capture_viewport(browser: &Browser, callback: ViewportCallback) -> Option<Registration> {
+    use std::sync::atomic::{AtomicI32, Ordering};
+    static NEXT: AtomicI32 = AtomicI32::new(1);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let host = browser.host()?;
+    let mut observer = ScreenshotObserver::new(id, Arc::new(Mutex::new(Some(callback))));
+    let registration = host.add_dev_tools_message_observer(Some(&mut observer))?;
+    // Page.captureScreenshot defaults to PNG.
+    let method = CefString::from("Page.captureScreenshot");
+    (host.execute_dev_tools_method(id, Some(&method), None) != 0).then_some(registration)
+}
+
 // One-shot observer for `Page.captureScreenshot` via `execute_dev_tools_method`.
 wrap_dev_tools_message_observer! {
     pub struct ScreenshotObserver {
         target_msg_id: i32,
-        output_path: PathBuf,
-        callback: Arc<Mutex<Option<Box<dyn FnOnce(Option<PathBuf>) + Send>>>>,
+        callback: Arc<Mutex<Option<ViewportCallback>>>,
     }
 
     impl DevToolsMessageObserver {
@@ -829,15 +843,7 @@ wrap_dev_tools_message_observer! {
                 cb(None);
                 return;
             };
-            let Some(png) = decode_base64(b64) else {
-                cb(None);
-                return;
-            };
-            if std::fs::write(&self.output_path, png).is_ok() {
-                cb(Some(self.output_path.clone()));
-            } else {
-                cb(None);
-            }
+            cb(Some(b64.to_owned()));
         }
     }
 }
