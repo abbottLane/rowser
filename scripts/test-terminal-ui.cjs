@@ -89,6 +89,16 @@ async function testEditor(page) {
   assert.ok((await run({...focus,target:proxy.ref})).focused);
   await input.send('Input.insertText',{text:'Sample'});
   assert.equal(await page.frameLocator('iframe').locator('body').innerText(),'Sample');
+  // Real Google Docs also nests a contenteditable div inside the proxy iframe body.
+  await page.route('https://docs.google.com/document/d/nested/edit', route => route.fulfill({
+    contentType:'text/html', body:`<iframe class="docs-texteventtarget-iframe" aria-hidden="true" style="opacity:0"></iframe>
+      <script>document.querySelector('iframe').contentDocument.body.innerHTML='<div contenteditable="true" role="textbox"></div>'</script>`}));
+  await page.goto('https://docs.google.com/document/d/nested/edit');
+  const nestedProxy = (await run({kind:'snapshot'})).elements.find(e => e.label === 'Google Docs text editor');
+  assert.ok(nestedProxy?.editable);
+  assert.ok((await run({...focus,target:nestedProxy.ref})).focused);
+  await input.send('Input.insertText',{text:'Nested'});
+  assert.equal(await page.frameLocator('iframe').locator('[contenteditable]').innerText(),'Nested');
   await input.detach();
 }
 

@@ -117,7 +117,7 @@ export default function rowser(pi: ExtensionAPI) {
     const scope = new Map([["off", "off"], ["page", "one page"], ["folder", "folder"], ["workspace", "all web tabs"]]).get(data.scope);
     if (!scope || !Number.isSafeInteger(data.shared_tabs) || data.shared_tabs < 0) throw Error(disconnected);
     const description = scope === "off" ? "Connected · sharing off" :
-      `${data.shared_tabs} shared · ${scope} · read${data.screenshots === true ? " · screenshots" : ""}${data.control === true ? " · control" : ""}`;
+      `${data.shared_tabs} shared · ${scope} · read${data.screenshots === true ? " · screenshots" : ""}${data.control === true ? " · control" : ""}${data.auto_approve === true ? " · auto-approve" : ""}`;
     if (ctx.hasUI) ctx.ui.setStatus("rowser", `Rowser: ${description}`);
     return description;
   }
@@ -126,7 +126,7 @@ export default function rowser(pi: ExtensionAPI) {
     try {
       const summary = await status(ctx);
       return summary.endsWith("sharing off") ? "Connected, no pages shared. The user can choose a scope in the terminal's Browser access menu." :
-        `${summary}. Only listed permissions are enabled. Control permits scrolling and waking tabs; opening tabs, keyboard input, clicks, fills, navigation and reload require approval.`;
+        `${summary}. Only listed permissions are enabled. ${summary.includes("auto-approve") ? "Auto-approve is on: actions run immediately without confirmation prompts." : "Control permits scrolling and waking tabs; opening tabs, folder edits, clicks, typing, keys, navigation and reload require approval."}`;
     } catch (error) {
       const busy = error instanceof Error && error.name === "AbortError";
       if (ctx.hasUI) ctx.ui.setStatus("rowser", busy ? "Rowser busy · /rowser" : "Rowser offline · /rowser pair");
@@ -148,7 +148,16 @@ export default function rowser(pi: ExtensionAPI) {
         if (name === "screenshot") {
           const data = result.png;
           if (typeof data !== "string" || !data.startsWith("iVBORw0KGgo")) throw Error("Invalid Rowser PNG");
-          return { content: [{ type: "image" as const, mimeType: "image/png", data }], details: undefined };
+          const content: Array<{ type: "image"; mimeType: "image/png"; data: string } | { type: "text"; text: string }> = [
+            { type: "image" as const, mimeType: "image/png", data },
+          ];
+          if (result.viewport || result.image) {
+            content.push({
+              type: "text" as const,
+              text: JSON.stringify({ id: result.id, url: result.url, viewport: result.viewport, image: result.image }),
+            });
+          }
+          return { content, details: undefined };
         }
         const bytes = Buffer.from(JSON.stringify(result));
         const text = bytes.length > 51200 ? bytes.subarray(0, 51200).toString() + "\n[Truncated at 50 KiB]" : bytes.toString();
@@ -162,30 +171,56 @@ export default function rowser(pi: ExtensionAPI) {
     registered = true;
     const tab = Type.Optional(Type.String({ description: "Shared tab ID", minLength: 1 }));
     const target = Type.String({ description: "Exact @ref from the latest snapshot", pattern: "^@[a-f0-9]{10}-[0-9]+$" });
+    const optionalTarget = Type.Optional(Type.String({ description: "Exact @ref from snapshot, or omit / use @active for the focused element", pattern: "^(@active|@[a-f0-9]{10}-[0-9]+)$" }));
     tool("status", "Check Rowser connection and granted permissions.", Type.Object({}), () => "Status");
-    tool("tabs", "List shared Rowser tabs. Set recent for recently viewed tabs, newest first.",
+    tool("tabs", "List shared Rowser tabs (with folder info). Set recent for recently viewed tabs, newest first.",
       Type.Object({ recent: Type.Optional(Type.Boolean()) }), p => p.recent ? "Recent" : "Tabs");
+    tool("folders", "List shared Rowser sidebar folders (id, name, path, parent_id).", Type.Object({}), () => "Folders");
     tool("read", "Read page text or just the user's selection.",
       Type.Object({ tab, selectionOnly: Type.Optional(Type.Boolean()) }), p => ({ [p.selectionOnly ? "Selection" : "Read"]: p.tab ?? null }));
-    tool("snapshot", "Inspect text and controls including same-origin frames. Use fresh @refs for input; sleeping tabs wake with control.",
+    tool("snapshot", "Inspect text and controls including same-origin frames and shadow DOM. Use fresh @refs for input; sleeping tabs wake with control.",
       Type.Object({ tab }), p => ({ Snapshot: p.tab ?? null }));
-    tool("screenshot", "Capture a shared tab's viewport as an image (requires screenshots).",
+    tool("screenshot", "Capture a shared tab's viewport as an image (works on background tabs too; returns CSS viewport size for click_at).",
       Type.Object({ tab }), p => ({ Screenshot: p.tab ?? null }));
     tool("scroll", "Scroll a shared page by signed pixels; positive scrolls down.",
       Type.Object({ tab, pixels: Type.Integer({ minimum: -100000, maximum: 100000 }) }),
       p => ({ Act: [p.tab ?? null, { kind: "scroll", pixels: p.pixels }] }));
     tool("click", "Request a click on a snapshot element. Requires approval in Rowser.",
       Type.Object({ tab, target }), p => ({ Act: [p.tab ?? null, { kind: "click", target: p.target }] }));
+    tool("click_at", "Request a mouse click at CSS viewport coordinates (x, y) — useful for canvas/visual controls found via screenshot. Requires approval.",
+      Type.Object({
+        tab,
+        x: Type.Integer({ minimum: 0, maximum: 10000 }),
+        y: Type.Integer({ minimum: 0, maximum: 10000 }),
+        button: Type.Optional(Type.Union([Type.Literal("left"), Type.Literal("right"), Type.Literal("middle")])),
+        clicks: Type.Optional(Type.Integer({ minimum: 1, maximum: 2 })),
+      }),
+      p => ({ Act: [p.tab ?? null, { kind: "click_at", x: p.x, y: p.y, button: p.button ?? null, clicks: p.clicks ?? null }] }));
     tool("fill", "Request a text field edit, not secrets. Requires approval in Rowser.",
       Type.Object({ tab, target, value: Type.String() }), p => ({ Act: [p.tab ?? null, { kind: "fill", target: p.target, value: p.value }] }));
-    tool("new_tab", "Open an HTTP(S) URL in a new background tab with approval. Folder or all-tabs sharing required. Inspect the returned tab ID separately.",
-      Type.Object({ url: Type.String({ pattern: "^https?://" }) }), p => ({ Act: [null, { kind: "new_tab", url: p.url }] }));
-    tool("insert", "Insert plain text at the caret of an editor @ref, not secrets. Requires approval. Verify the result before retrying.",
-      Type.Object({ tab, target, text: Type.String({ minLength: 1, maxLength: 16000 }) }),
-      p => ({ Act: [p.tab ?? null, { kind: "insert", target: p.target, text: p.text }] }));
-    tool("press", "Request one approved key on a control @ref: Enter, Tab, Escape, Space, arrows, Home, End, Backspace, Delete, or Mod+A/B/I/U/Z. Shift optional. Verify separately.",
-      Type.Object({ tab, target, key: Type.String({ minLength: 1, maxLength: 32 }) }),
-      p => ({ Act: [p.tab ?? null, { kind: "press", target: p.target, key: p.key }] }));
+    tool("new_tab", "Open an HTTP(S) URL in a new tab with approval. Optionally assign to a folder (by ID, name, or path) and/or activate it.",
+      Type.Object({
+        url: Type.String({ pattern: "^https?://" }),
+        folder: Type.Optional(Type.String({ minLength: 1 })),
+        activate: Type.Optional(Type.Boolean()),
+      }),
+      p => ({ Act: [null, { kind: "new_tab", url: p.url, folder: p.folder ?? null, activate: p.activate ?? false }] }));
+    tool("move_tab", "Move a shared tab into a folder (ID, name, path, or 'unfiled') with approval. Requires all-tabs sharing.",
+      Type.Object({ tab, folder: Type.Optional(Type.String()) }),
+      p => ({ Act: [p.tab ?? null, { kind: "move_tab", folder: p.folder ?? null }] }));
+    tool("close_tab", "Close a shared web tab (never closes permanent or terminal tabs).",
+      Type.Object({ tab }), p => ({ Act: [p.tab ?? null, { kind: "close_tab" }] }));
+    tool("activate_tab", "Bring a shared web tab to the front.",
+      Type.Object({ tab }), p => ({ Act: [p.tab ?? null, { kind: "activate_tab" }] }));
+    tool("create_folder", "Create a sidebar folder (optionally under a parent folder) with approval. Requires all-tabs sharing.",
+      Type.Object({ name: Type.String({ minLength: 1, maxLength: 80 }), parent: Type.Optional(Type.String({ minLength: 1 })) }),
+      p => ({ Act: [null, { kind: "create_folder", name: p.name, parent: p.parent ?? null }] }));
+    tool("insert", "Insert plain text at the caret of an editor @ref (or currently focused element if target omitted/@active), not secrets. Requires approval.",
+      Type.Object({ tab, target: optionalTarget, text: Type.String({ minLength: 1, maxLength: 16000 }) }),
+      p => ({ Act: [p.tab ?? null, { kind: "insert", target: p.target === "@active" ? null : (p.target ?? null), text: p.text }] }));
+    tool("press", "Request one approved key on a control @ref (or focused element if target omitted/@active): Enter, Tab, Escape, Space, arrows, Home, End, Backspace, Delete, or Mod+A/B/I/U/Z.",
+      Type.Object({ tab, target: optionalTarget, key: Type.String({ minLength: 1, maxLength: 32 }) }),
+      p => ({ Act: [p.tab ?? null, { kind: "press", target: p.target === "@active" ? null : (p.target ?? null), key: p.key }] }));
     tool("navigate", "Request HTTP(S) navigation. Requires approval; inspect the result separately.",
       Type.Object({ tab, url: Type.String({ pattern: "^https?://" }) }), p => ({ Act: [p.tab ?? null, { kind: "navigate", url: p.url }] }));
     tool("reload", "Request a reload of the shared page. Requires approval in Rowser.",

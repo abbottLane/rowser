@@ -4,7 +4,7 @@ pub mod appearance;
 mod client;
 mod output;
 mod pairing;
-pub use client::cli;
+pub use client::{cli, is_cli_invocation};
 pub use pairing::{Pairing, herdr::Target as HerdrTarget};
 
 use output::Output;
@@ -33,6 +33,7 @@ pub enum Query {
     Status,
     Tabs,
     Recent,
+    Folders,
     Read(Option<String>),
     Selection(Option<String>),
     Snapshot(Option<String>),
@@ -44,9 +45,47 @@ pub enum Query {
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Action {
     #[serde(rename = "new_tab")]
-    NewTab { url: String },
-    Insert { target: String, text: String },
-    Press { target: String, key: String },
+    NewTab {
+        url: String,
+        #[serde(default)]
+        folder: Option<String>,
+        #[serde(default)]
+        activate: bool,
+    },
+    #[serde(rename = "move_tab")]
+    MoveTab {
+        #[serde(default)]
+        folder: Option<String>,
+    },
+    #[serde(rename = "close_tab")]
+    CloseTab,
+    #[serde(rename = "activate_tab")]
+    ActivateTab,
+    #[serde(rename = "create_folder")]
+    CreateFolder {
+        name: String,
+        #[serde(default)]
+        parent: Option<String>,
+    },
+    #[serde(rename = "click_at")]
+    ClickAt {
+        x: i32,
+        y: i32,
+        #[serde(default)]
+        button: Option<String>,
+        #[serde(default)]
+        clicks: Option<u8>,
+    },
+    Insert {
+        #[serde(default)]
+        target: Option<String>,
+        text: String,
+    },
+    Press {
+        #[serde(default)]
+        target: Option<String>,
+        key: String,
+    },
     Click { target: String },
     Fill { target: String, value: String },
     Scroll { pixels: i32 },
@@ -470,8 +509,18 @@ mod tests {
         assert!(result.status.success());
         let names: Vec<String> =
             serde_json::from_slice(&std::fs::read(tmp.path().join("tools.json")).unwrap()).unwrap();
-        assert_eq!(names.len(), 13);
-        for name in ["rowser_new_tab", "rowser_insert", "rowser_press"] {
+        assert_eq!(names.len(), 19);
+        for name in [
+            "rowser_new_tab",
+            "rowser_close_tab",
+            "rowser_activate_tab",
+            "rowser_folders",
+            "rowser_move_tab",
+            "rowser_create_folder",
+            "rowser_click_at",
+            "rowser_insert",
+            "rowser_press",
+        ] {
             assert!(names.iter().any(|n| n == name));
         }
         assert!(names.iter().any(|n| n == "rowser_status"));

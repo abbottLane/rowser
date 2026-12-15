@@ -25,7 +25,7 @@ const ctx = { mode: 'tui', hasUI: true, ui: {
 } };
 const call = async (name, args = {}) => (await tools.get('rowser_'+name).execute('test', args, undefined, undefined, ctx)).content[0];
 extension(pi);
-assert.equal(tools.size, 13);
+assert.equal(tools.size, 19);
 assert.equal(tools.has('rowser_pair'), false);
 const herdr = process.env.HERDR_ENV === '1';
 if (process.argv[2] === 'sibling') {

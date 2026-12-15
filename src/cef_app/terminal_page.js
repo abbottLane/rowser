@@ -63,11 +63,25 @@
     }
     return result.slice(0, limit);
   }
+  const queryDeep = (root, selector, depth = 0, out = []) => {
+    if (!root || depth > 6 || out.length >= 2000) return out;
+    for (const el of root.querySelectorAll(selector)) out.push(el);
+    for (const host of root.querySelectorAll('*')) {
+      if (host.shadowRoot) queryDeep(host.shadowRoot, selector, depth + 1, out);
+      if (out.length >= 2000) break;
+    }
+    return out;
+  };
+  const proxyTargets = doc => {
+    if (doc.body?.isContentEditable) return [doc.body];
+    const el = doc.querySelector('[contenteditable]:not([contenteditable=false])');
+    return el ? [el] : [];
+  };
   function collect({doc, path, proxy}, groups) {
-    const candidates = new Set(proxy ? [doc.body] : doc.querySelectorAll(controls));
+    const candidates = new Set(proxy ? proxyTargets(doc) : queryDeep(doc, controls));
     if (!proxy) {
       // Some delegated menus give only the item wrapper a pointer cursor.
-      for (const menu of doc.querySelectorAll(popup)) {
+      for (const menu of queryDeep(doc, popup)) {
         if (!visible(menu)) continue;
         for (const el of menu.querySelectorAll('li,div,span')) {
           if (el.matches(controls) || getComputedStyle(el).cursor !== 'pointer') continue;
@@ -100,8 +114,12 @@
         const name = proxy ? 'Google Docs text editor' : label(el);
         refs.set(ref, {node:new WeakRef(el), name, href:el.href, role:role(el), path, proxy,
           doc:new WeakRef(el.ownerDocument), url:el.ownerDocument.URL});
+        const r = !proxy && !path ? el.getBoundingClientRect() : null;
+        const rect = r && r.width > 0 && r.height > 0
+          ? [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)]
+          : undefined;
         elements.push({ref, tag:el.localName, role:role(el), label:name, disabled:disabled(el),
-          frame:path || undefined, editable:editable(el) || undefined});
+          frame:path || undefined, editable:editable(el) || undefined, box:rect});
         if (elements.length === 120) break;
       }
       window.__rowserTerminalElements = refs;
@@ -125,13 +143,17 @@
     const doc = el?.ownerDocument;
     const valid = () => el && entry.doc.deref() === doc && doc.URL === entry.url &&
       documents().some(f => f.doc === doc && f.path === entry.path && f.proxy === entry.proxy) &&
-      (entry.proxy ? action.kind === 'focus' && el === doc.body && el.isContentEditable : visible(el) && entry.name === label(el)) &&
+      (entry.proxy ? action.kind === 'focus' && el.isContentEditable : visible(el) && entry.name === label(el)) &&
       !disabled(el) && entry.href === el.href && entry.role === role(el);
     if (!valid()) return reply({error: 'Missing, changed or disabled element. Take a fresh snapshot.'});
     if (action.kind === 'focus') {
       if (action.editable && !editable(el)) return reply({error:'Expected a writable editor'});
+      for (let win = doc.defaultView; win && win !== window; win = win.parent) {
+        win.frameElement?.focus?.({preventScroll:true});
+      }
       el.focus({preventScroll:true});
-      if (!valid() || doc.activeElement !== el) return reply({error:'Could not focus this control'});
+      const root = el.getRootNode?.() || doc;
+      if (!valid() || (doc.activeElement !== el && root.activeElement !== el)) return reply({error:'Could not focus this control'});
       for (let win = doc.defaultView; win !== window; win = win.parent) {
         if (win.parent.document.activeElement !== win.frameElement) return reply({error:'Frame focus changed'});
       }
@@ -140,6 +162,7 @@
       if (!inView(el)) el.scrollIntoView({block: 'nearest', inline: 'nearest', behavior: 'instant'});
       el.click();
     } else if (action.kind === 'fill') {
+      el.focus({preventScroll:true});
       if (el.isContentEditable) el.innerText = action.value;
       else {
         if (!editable(el) && !(el.matches('input[type=number]') && !el.readOnly)) return reply({error:'Expected an editable text field'});

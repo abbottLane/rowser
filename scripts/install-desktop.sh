@@ -43,4 +43,7 @@ if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
 fi
 
-echo "[rowser] Installed icons to $ICON_DIR and launcher to $APP_DIR/rowser.desktop"
+mkdir -p "$HOME/.local/bin"
+ln -sfn "$REPO_DIR/target/release/rowser" "$HOME/.local/bin/rowser"
+
+echo "[rowser] Installed icons to $ICON_DIR, launcher to $APP_DIR/rowser.desktop, and CLI symlink to $HOME/.local/bin/rowser"

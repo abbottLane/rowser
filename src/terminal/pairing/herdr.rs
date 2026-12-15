@@ -9,8 +9,111 @@ const CHANGED: &str = "Herdr changed. Open Connect agents again to check the wor
 const INSTALL: &str = "Could not install the Pi extension. Check ~/.pi/agent/extensions/rowser.ts. Rowser won't overwrite a different copy.";
 const SAVE: &str =
     "Could not save the workspace link. Check permissions on ~/.pi/agent/rowser-herdr.";
+const DISCONNECTED: &str = "Rowser Herdr workspace not connected. Click Connect agents in the Rowser terminal header and choose a sharing scope.";
 
 type Result<T> = std::result::Result<T, &'static str>;
+
+fn read_private_json(path: &Path) -> std::result::Result<Value, &'static str> {
+    let meta = fs::symlink_metadata(path).map_err(|_| DISCONNECTED)?;
+    if !meta.is_file()
+        || meta.uid() != unsafe { libc::getuid() }
+        || (meta.mode() & 0o077) != 0
+        || meta.len() > 4096
+    {
+        return Err(DISCONNECTED);
+    }
+    let bytes = fs::read(path).map_err(|_| DISCONNECTED)?;
+    serde_json::from_slice(&bytes).map_err(|_| DISCONNECTED)
+}
+
+fn valid_route_path(path: &Path) -> bool {
+    if !path.is_absolute() {
+        return false;
+    }
+    let Some(parent) = path.parent().and_then(|p| p.file_name()) else {
+        return false;
+    };
+    let Some(file) = path.file_name().and_then(|f| f.to_str()) else {
+        return false;
+    };
+    let Some(stem) = file.strip_suffix(".json") else {
+        return false;
+    };
+    parent == "terminal-links"
+        && stem.len() == 64
+        && stem.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn valid_token(token: &str) -> bool {
+    token.len() == 36
+        && token
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-'))
+}
+
+fn valid_endpoint(endpoint: &str) -> bool {
+    endpoint.len() == 8 && endpoint.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// Resolves the live Rowser socket and auth token for the current Herdr workspace
+/// using the same private link protocol as the bundled Pi extension.
+pub fn resolve_link() -> io::Result<(PathBuf, String)> {
+    let socket_path = std::env::var_os("HERDR_SOCKET_PATH")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| io::Error::other(DISCONNECTED))?;
+    let ws_id = std::env::var("HERDR_WORKSPACE_ID")
+        .ok()
+        .filter(|id| valid_workspace(id))
+        .ok_or_else(|| io::Error::other(DISCONNECTED))?;
+    let pane_id = std::env::var("HERDR_PANE_ID").map_err(|_| io::Error::other(DISCONNECTED))?;
+    if !pane_id.starts_with(&format!("{ws_id}:")) {
+        return Err(io::Error::other(DISCONNECTED));
+    }
+    let home = std::env::home_dir().ok_or_else(|| io::Error::other(DISCONNECTED))?;
+    resolve_link_in(&socket_path, &ws_id, &home.join(".pi/agent"))
+        .map_err(io::Error::other)
+}
+
+fn resolve_link_in(
+    herdr_socket: &Path,
+    ws_id: &str,
+    agent_dir: &Path,
+) -> std::result::Result<(PathBuf, String), &'static str> {
+    let ws_key = key(herdr_socket, ws_id).map_err(|_| DISCONNECTED)?;
+    let link_file = agent_dir.join("rowser-herdr").join(format!("{ws_key}.json"));
+    let link = read_private_json(&link_file)?;
+    let route_str = link["route"].as_str().ok_or(DISCONNECTED)?;
+    let token = link["token"].as_str().ok_or(DISCONNECTED)?;
+    let route_path = Path::new(route_str);
+    if !valid_route_path(route_path) || !valid_token(token) {
+        return Err(DISCONNECTED);
+    }
+    let route = read_private_json(route_path)?;
+    if route["herdr"].as_str() != Some(ws_id)
+        || route["verifier"].as_str() != Some(verifier(token).as_str())
+    {
+        return Err(DISCONNECTED);
+    }
+    let endpoint = route["endpoint"].as_str().ok_or(DISCONNECTED)?;
+    if !valid_endpoint(endpoint) {
+        return Err(DISCONNECTED);
+    }
+    let dir = PathBuf::from(format!("/tmp/rowser-{endpoint}"));
+    let sock = dir.join("context");
+    let uid = unsafe { libc::getuid() };
+    let dir_meta = fs::symlink_metadata(&dir).map_err(|_| DISCONNECTED)?;
+    let sock_meta = fs::symlink_metadata(&sock).map_err(|_| DISCONNECTED)?;
+    if !dir_meta.is_dir()
+        || dir_meta.uid() != uid
+        || (dir_meta.mode() & 0o077) != 0
+        || !sock_meta.file_type().is_socket()
+        || sock_meta.uid() != uid
+    {
+        return Err(DISCONNECTED);
+    }
+    Ok((sock, format!("pi:{token}")))
+}
 
 #[derive(Deserialize)]
 struct Workspace {

@@ -96,7 +96,11 @@ fn main() {
     // Handle --help cleanly before initializing CEF.
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     let is_subprocess_hint = raw_args.iter().any(|a| a.starts_with("--type="));
-    if !is_subprocess_hint && std::env::var_os("ROWSER_SOCKET").is_some() {
+    let in_herdr = std::env::var("HERDR_ENV").ok().as_deref() == Some("1");
+    if !is_subprocess_hint
+        && (std::env::var_os("ROWSER_SOCKET").is_some()
+            || (in_herdr && terminal::is_cli_invocation(&raw_args)))
+    {
         if let Err(e) = terminal::cli(&raw_args) {
             eprintln!("rowser: {e}");
             std::process::exit(1);

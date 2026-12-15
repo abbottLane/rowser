@@ -43,7 +43,15 @@
       send({type: 'discover'});
     }
     el('screenshots').checked = !!permissions?.screenshots;
-    el('control').checked = !!permissions?.control;
+    const autoDefault = permissions?.scope === 'off' ? !!permissions?.defaultAutoApprove : !!permissions?.autoApprove;
+    el('autoApprove').checked = autoDefault;
+    el('control').checked = !!permissions?.control || autoDefault;
+  });
+  el('autoApprove').addEventListener('change', () => {
+    if (el('autoApprove').checked) el('control').checked = true;
+  });
+  el('control').addEventListener('change', () => {
+    if (!el('control').checked) el('autoApprove').checked = false;
   });
   const send = cmd => window.__rowserSend(JSON.stringify(cmd));
   const open = () => {
@@ -61,7 +69,7 @@
       const connect = connecting && scope !== 'revoke';
       if (connect && !agentChoice) return;
       send({type: 'share', scope, page: lastPage, url: lastUrl, agent: connect ? agentChoice : null,
-        access: {screenshots: el('screenshots').checked, control: el('control').checked}});
+        access: {screenshots: el('screenshots').checked, control: el('control').checked, auto_approve: el('autoApprove').checked}});
       if (connect) {
         agentChoice = null;
         el('scopes').hidden = true;
@@ -166,7 +174,7 @@
         `${msg.piSeen ? 'Pi has contacted this terminal' : 'Waiting for a Pi request'} · ${msg.label} · read${msg.screenshots ? ' · screenshots' : ''}${msg.control ? ' · control' : ''}`) : 'Share browser tabs with Pi in a local Herdr workspace';
       el('access').hidden = el('access').disabled = false;
       el('access').textContent = (msg.scope === 'off' ? 'Browser access: ' : 'Sharing: ') + msg.label +
-        (msg.screenshots ? ' · screenshots' : '') + (msg.control ? ' · control' : '') + ' ▾';
+        (msg.screenshots ? ' · screenshots' : '') + (msg.control ? ' · control' : '') + (msg.autoApprove ? ' · auto-approve' : '') + ' ▾';
       el('access').classList.toggle('shared', msg.scope !== 'off');
       el('revoke').hidden = msg.scope === 'off';
       el('page').hidden = !lastPage;

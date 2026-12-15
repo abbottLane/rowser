@@ -576,28 +576,57 @@ impl BrowserController {
         tab_id: &str,
         browser: Browser,
     ) {
-        let (should_hide, orphaned) = {
+        let (should_hide, orphaned, bv_and_panel) = {
             let mut ctrl = this.lock().expect("controller lock poisoned");
             ctrl.open_browser_ids.insert(browser.identifier());
             if let Some(live) = ctrl.live_tabs.get_mut(tab_id) {
                 live.browser = Some(browser.clone());
                 live.runtime.loaded = true;
+                let bv = live.browser_view.clone();
                 let is_visible_main = ctrl.visible_tab_id.as_deref() == Some(tab_id);
                 let is_pip = ctrl
                     .pip
                     .as_ref()
                     .is_some_and(|p| p.tab_id.as_str() == tab_id);
-                (!is_visible_main && !is_pip, false)
+                let keep_awake = ctrl.terminals.is_bg_awake(tab_id);
+                let panel = ctrl.content_panel.clone();
+                (!is_visible_main && !is_pip, false, Some((bv, panel, keep_awake)))
             } else {
-                (false, true)
+                (false, true, None)
             }
         };
         if orphaned {
             if let Some(host) = browser.host() {
                 host.close_browser(1);
             }
-        } else if should_hide && let Some(host) = browser.host() {
-            host.was_hidden(1);
+        } else if should_hide {
+            let mut keep_awake = false;
+            if let Some((bv, panel, awake)) = bv_and_panel {
+                keep_awake = awake;
+                let ps = panel.as_ref().map(|p| p.size()).unwrap_or(Size {
+                    width: 0,
+                    height: 0,
+                });
+                let width = if ps.width > 0 { ps.width } else { 1280 };
+                let height = if ps.height > 0 { ps.height } else { 800 };
+                let bs = bv.size();
+                if bs.width <= 0 || bs.height <= 0 {
+                    bv.set_bounds(Some(&Rect {
+                        x: 0,
+                        y: 0,
+                        width,
+                        height,
+                    }));
+                }
+            }
+            if let Some(host) = browser.host() {
+                host.was_resized();
+                if keep_awake {
+                    host.was_hidden(0);
+                } else {
+                    host.was_hidden(1);
+                }
+            }
         }
     }
 
@@ -1574,6 +1603,16 @@ impl BrowserController {
                 {
                     let mut ctrl = this.lock().expect("controller lock poisoned");
                     ctrl.store.toggle_auto_pip();
+                    ctrl.schedule_persist_locked();
+                }
+                Self::sync_ui_on_ui(this, true);
+            }
+
+            UiCommand::ToggleAgentAutoApprove => {
+                {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    let enabled = ctrl.store.toggle_agent_auto_approve();
+                    ctrl.terminals.sync_auto_approve(enabled);
                     ctrl.schedule_persist_locked();
                 }
                 Self::sync_ui_on_ui(this, true);
@@ -2560,7 +2599,7 @@ impl BrowserController {
     }
 
     fn spawn_background_tab_on_ui(this: &Arc<Mutex<Self>>, tab_id: &str) {
-        let (url, content_panel) = {
+        let (url, content_panel, active_bv) = {
             let ctrl = this.lock().expect("controller lock poisoned");
             if ctrl.live_tabs.contains_key(tab_id) {
                 return;
@@ -2571,22 +2610,25 @@ impl BrowserController {
             let Some(panel) = ctrl.content_panel.clone() else {
                 return;
             };
-            (tab.url.clone(), panel)
+            let active_bv = ctrl
+                .visible_tab_id
+                .as_ref()
+                .and_then(|id| ctrl.live_tabs.get(id))
+                .map(|lt| lt.browser_view.clone());
+            (tab.url.clone(), panel, active_bv)
         };
 
+        let ps = content_panel.size();
+        let width = if ps.width > 0 { ps.width } else { 1280 };
+        let height = if ps.height > 0 { ps.height } else { 800 };
+
         let bv = Self::create_tab_browser_view(this, tab_id, &url);
-        bv.set_visible(0);
-        if let Some(b) = bv.browser()
-            && let Some(host) = b.host()
-        {
-            host.was_hidden(1);
-        }
         // Attach only after registering: CEF may synchronously call on_after_created.
         let mut view = View::from(&bv);
         let mut ctrl = this.lock().expect("controller lock poisoned");
         ctrl.live_tabs.entry(tab_id.to_string()).or_insert(LiveTab {
             browser: bv.browser(),
-            browser_view: bv,
+            browser_view: bv.clone(),
             runtime: TabRuntimeInfo {
                 loaded: true,
                 is_loading: true,
@@ -2596,7 +2638,163 @@ impl BrowserController {
         });
         drop(ctrl);
         content_panel.add_child_view(Some(&mut view));
-        content_panel.layout();
+        content_panel.reorder_child_view(Some(&mut view), 0);
+        if let Some(active) = active_bv {
+            let mut active_view = View::from(&active);
+            content_panel.reorder_child_view(Some(&mut active_view), -1);
+        }
+        // Keep the freshly spawned background tab sized and compositing underneath
+        // the active tab briefly so SPAs (like Google Docs) finish requestAnimationFrame
+        // initialization instead of stalling at 0x0 with rAF paused; terminal_tick
+        // re-hides it automatically once the keep-awake window expires.
+        let keep_awake = {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            ctrl.terminals
+                .keep_bg_awake(tab_id, std::time::Duration::from_secs(6))
+        };
+        bv.set_bounds(Some(&Rect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        }));
+        if keep_awake {
+            bv.set_visible(1);
+            if let Some(b) = bv.browser()
+                && let Some(host) = b.host()
+            {
+                host.was_hidden(0);
+                host.was_resized();
+            }
+        } else {
+            if let Some(b) = bv.browser()
+                && let Some(host) = b.host()
+            {
+                host.was_resized();
+                host.was_hidden(1);
+            }
+            bv.set_visible(0);
+        }
+    }
+
+    /// Temporarily sizes and unhides a background tab underneath the active tab so
+    /// compositor-backed operations (DevTools `Page.captureScreenshot`, layout-dependent
+    /// snapshots, and native input on background tabs) succeed on Linux without flickering
+    /// or stealing focus. Returns `(was_background, (viewport_width, viewport_height))`.
+    pub(super) fn prepare_background_tab_on_ui(
+        this: &Arc<Mutex<Self>>,
+        tab_id: &str,
+        hold: std::time::Duration,
+    ) -> (bool, (i32, i32)) {
+        let (is_background, target_bv, target_browser, content_panel, active_bv) = {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            let Some((target_bv, target_browser)) = ctrl
+                .live_tabs
+                .get(tab_id)
+                .map(|live| (live.browser_view.clone(), live.browser.clone()))
+            else {
+                return (false, (0, 0));
+            };
+            let is_visible_main = ctrl.visible_tab_id.as_deref() == Some(tab_id);
+            let is_pip = ctrl
+                .pip
+                .as_ref()
+                .is_some_and(|p| p.tab_id.as_str() == tab_id);
+            let is_bg = !is_visible_main && !is_pip;
+            if is_bg && !hold.is_zero() {
+                ctrl.terminals.keep_bg_awake(tab_id, hold);
+            }
+            let active_bv = ctrl
+                .visible_tab_id
+                .as_ref()
+                .filter(|id| id.as_str() != tab_id)
+                .and_then(|id| ctrl.live_tabs.get(id))
+                .map(|lt| lt.browser_view.clone());
+            (
+                is_bg,
+                target_bv,
+                target_browser,
+                ctrl.content_panel.clone(),
+                active_bv,
+            )
+        };
+
+        let ps = content_panel
+            .as_ref()
+            .map(|p| p.size())
+            .unwrap_or(Size { width: 0, height: 0 });
+        let bs = target_bv.size();
+        let width = if ps.width > 0 {
+            ps.width
+        } else if bs.width > 0 {
+            bs.width
+        } else {
+            1280
+        };
+        let height = if ps.height > 0 {
+            ps.height
+        } else if bs.height > 0 {
+            bs.height
+        } else {
+            800
+        };
+
+        if !is_background {
+            return (false, (width, height));
+        }
+
+        if let Some(panel) = &content_panel {
+            let mut view = View::from(&target_bv);
+            panel.reorder_child_view(Some(&mut view), 0);
+            if let Some(active) = active_bv {
+                let mut active_view = View::from(&active);
+                panel.reorder_child_view(Some(&mut active_view), -1);
+            }
+        }
+        if bs.width != width || bs.height != height {
+            target_bv.set_bounds(Some(&Rect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            }));
+        }
+        target_bv.set_visible(1);
+        if let Some(b) = target_browser.or_else(|| target_bv.browser())
+            && let Some(host) = b.host()
+        {
+            host.was_hidden(0);
+            host.was_resized();
+        }
+        (true, (width, height))
+    }
+
+    /// Re-hides a background tab previously woken by `prepare_background_tab_on_ui`
+    /// unless the user has since switched to it or floated it in PiP.
+    pub(super) fn restore_background_tab_on_ui(this: &Arc<Mutex<Self>>, tab_id: &str) {
+        let hide = {
+            let ctrl = this.lock().expect("controller lock poisoned");
+            let is_visible_main = ctrl.visible_tab_id.as_deref() == Some(tab_id);
+            let is_pip = ctrl
+                .pip
+                .as_ref()
+                .is_some_and(|p| p.tab_id.as_str() == tab_id);
+            if is_visible_main || is_pip {
+                None
+            } else {
+                ctrl.live_tabs
+                    .get(tab_id)
+                    .map(|lt| (lt.browser_view.clone(), lt.browser.clone()))
+            }
+        };
+        if let Some((bv, b_opt)) = hide {
+            bv.set_visible(0);
+            if let Some(b) = b_opt.or_else(|| bv.browser())
+                && let Some(host) = b.host()
+            {
+                host.was_hidden(1);
+            }
+        }
     }
 
     /// O(1) tab switch with automatic Window-in-Window probing for playing video tabs!

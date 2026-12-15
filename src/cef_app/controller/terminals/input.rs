@@ -63,9 +63,68 @@ pub(super) fn valid_key(key: &str) -> bool {
     key.len() <= 32 && key_event(key).is_some()
 }
 
+pub(super) fn valid_click_at(
+    x: i32,
+    y: i32,
+    button: Option<&str>,
+    clicks: Option<u8>,
+) -> bool {
+    (0..=10000).contains(&x)
+        && (0..=10000).contains(&y)
+        && matches!(button, None | Some("left" | "right" | "middle"))
+        && matches!(clicks, None | Some(1 | 2))
+}
+
 fn events(action: &Action) -> Option<Vec<(&'static str, Value)>> {
     match action {
         Action::Insert { text, .. } => Some(vec![("Input.insertText", json!({"text":text}))]),
+        Action::ClickAt {
+            x,
+            y,
+            button,
+            clicks,
+        } => {
+            if !valid_click_at(*x, *y, button.as_deref(), *clicks) {
+                return None;
+            }
+            let btn = button.as_deref().unwrap_or("left");
+            let mask = match btn {
+                "left" => 1,
+                "right" => 2,
+                "middle" => 4,
+                _ => return None,
+            };
+            let count = clicks.unwrap_or(1);
+            let mut seq = vec![(
+                "Input.dispatchMouseEvent",
+                json!({"type": "mouseMoved", "x": x, "y": y}),
+            )];
+            for c in 1..=count {
+                seq.push((
+                    "Input.dispatchMouseEvent",
+                    json!({
+                        "type": "mousePressed",
+                        "x": x,
+                        "y": y,
+                        "button": btn,
+                        "buttons": mask,
+                        "clickCount": c
+                    }),
+                ));
+                seq.push((
+                    "Input.dispatchMouseEvent",
+                    json!({
+                        "type": "mouseReleased",
+                        "x": x,
+                        "y": y,
+                        "button": btn,
+                        "buttons": 0,
+                        "clickCount": c
+                    }),
+                ));
+            }
+            Some(seq)
+        }
         Action::Press { key, .. } => {
             let mut up = key_event(key)?;
             let mut down = up.clone();
@@ -86,6 +145,19 @@ fn events(action: &Action) -> Option<Vec<(&'static str, Value)>> {
 
 pub(super) fn dispatch(browser: &Browser, action: &Action) -> Option<()> {
     let host = browser.host()?;
+    // Emulate page focus via DevTools so background/unfocused tabs (like Google Docs)
+    // accept Input.insertText, Input.dispatchKeyEvent, and Input.dispatchMouseEvent
+    // without stealing OS keyboard focus from the user's active terminal tab.
+    let focus_params = CefString::from(r#"{"enabled":true}"#);
+    if let Some(mut focus_args) =
+        cef::parse_json(Some(&focus_params), JsonParserOptions::RFC).and_then(|v| v.dictionary())
+    {
+        let _ = host.execute_dev_tools_method(
+            0,
+            Some(&CefString::from("Emulation.setFocusEmulationEnabled")),
+            Some(&mut focus_args),
+        );
+    }
     for (method, params) in events(action)? {
         let text = CefString::from(params.to_string().as_str());
         let mut args = cef::parse_json(Some(&text), JsonParserOptions::RFC)?.dictionary()?;
@@ -115,7 +187,7 @@ mod tests {
         }
         for key in ["Mod+B", "Shift+Tab", "Enter", "Cmd+Shift+Z", "ArrowDown"] {
             let sequence = events(&Action::Press {
-                target: "ref".into(),
+                target: Some("ref".into()),
                 key: key.into(),
             })
             .unwrap();
@@ -124,5 +196,35 @@ mod tests {
             assert_eq!(sequence[1].1["type"], "keyUp");
             assert!(sequence[1].1.get("text").is_none());
         }
+    }
+
+    #[test]
+    fn click_at_validates_bounds_and_emits_balanced_mouse_events() {
+        assert!(!valid_click_at(-1, 10, None, None));
+        assert!(!valid_click_at(10, 10001, None, None));
+        assert!(!valid_click_at(10, 10, Some("back"), None));
+        assert!(!valid_click_at(10, 10, None, Some(3)));
+        let single = events(&Action::ClickAt {
+            x: 120,
+            y: 340,
+            button: None,
+            clicks: None,
+        })
+        .unwrap();
+        assert_eq!(single.len(), 3);
+        assert_eq!(single[0].1["type"], "mouseMoved");
+        assert_eq!(single[1].1["type"], "mousePressed");
+        assert_eq!(single[1].1["button"], "left");
+        assert_eq!(single[2].1["type"], "mouseReleased");
+        let dbl = events(&Action::ClickAt {
+            x: 50,
+            y: 60,
+            button: Some("right".into()),
+            clicks: Some(2),
+        })
+        .unwrap();
+        assert_eq!(dbl.len(), 5);
+        assert_eq!(dbl[3].1["clickCount"], 2);
+        assert_eq!(dbl[4].1["button"], "right");
     }
 }
