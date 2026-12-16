@@ -124,14 +124,17 @@ pub struct GithubPr {
 }
 
 /// Compact summary included in `WorkspaceSnapshot` so the sidebar badge stays live.
+/// Counts cover only the viewer's own open PRs, bucketed by review status; drafts
+/// are their own bucket so the buckets sum to `my_pr_count`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GithubSummary {
     pub status: String,
     pub my_pr_count: usize,
+    pub approved_count: usize,
     pub ready_to_merge_count: usize,
-    pub review_requested_count: usize,
-    pub review_total_count: usize,
-    pub failing_ci_count: usize,
+    pub changes_requested_count: usize,
+    pub awaiting_review_count: usize,
+    pub draft_count: usize,
 }
 
 /// Complete payload pushed to `rowser://github` via `window.__rowserGithubSync`.
@@ -165,26 +168,24 @@ impl Default for GithubPrSnapshot {
 
 impl GithubPrSnapshot {
     pub fn summary(&self) -> GithubSummary {
-        let review_requested_count = self
-            .review_prs
-            .iter()
-            .filter(|pr| {
-                pr.review_relation == "review_requested" || pr.review_relation == "re_requested"
-            })
-            .count();
-        let failing_ci_count = self
-            .my_prs
-            .iter()
-            .filter(|pr| pr.ci_state == "FAILURE" || pr.ci_state == "ERROR")
-            .count();
-        GithubSummary {
+        let mut summary = GithubSummary {
             status: self.status.clone(),
             my_pr_count: self.my_prs.len(),
-            ready_to_merge_count: self.my_prs.iter().filter(|pr| pr.ready_to_merge).count(),
-            review_requested_count,
-            review_total_count: self.review_prs.len(),
-            failing_ci_count,
+            ..GithubSummary::default()
+        };
+        for pr in &self.my_prs {
+            if pr.is_draft {
+                summary.draft_count += 1;
+                continue;
+            }
+            match pr.review_decision.as_str() {
+                "APPROVED" => summary.approved_count += 1,
+                "CHANGES_REQUESTED" => summary.changes_requested_count += 1,
+                _ => summary.awaiting_review_count += 1,
+            }
+            summary.ready_to_merge_count += usize::from(pr.ready_to_merge);
         }
+        summary
     }
 }
 
@@ -933,10 +934,12 @@ mod tests {
             Some("APPROVED")
         );
 
+        // Only authored PRs count: approved PR_1 and draft PR_2; review queue ignored.
         let summary = snap.summary();
         assert_eq!(summary.my_pr_count, 2);
-        assert_eq!(summary.review_requested_count, 2); // PR_10 + PR_11
-        assert_eq!(summary.review_total_count, 3);
-        assert_eq!(summary.failing_ci_count, 1);
+        assert_eq!(summary.approved_count, 1);
+        assert_eq!(summary.draft_count, 1);
+        assert_eq!(summary.changes_requested_count, 0);
+        assert_eq!(summary.awaiting_review_count, 0);
     }
 }

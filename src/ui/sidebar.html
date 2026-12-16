@@ -364,30 +364,22 @@
       color: var(--neon-primary);
       flex-shrink: 0;
       line-height: 15px;
-    }
-
-    .gh-tab-badge.merge-ready {
-      border-color: #38f59a;
-      background: #38f59a;
-      color: #082b1b;
+      display: inline-flex;
+      gap: 6px;
       white-space: nowrap;
     }
 
-    .gh-tab-badge.merge-ready + .gh-tab-badge {
-      margin-left: 0;
+    .gh-seg.approved { color: #38f59a; }
+    .gh-seg.approved.ready {
+      background: #38f59a;
+      color: #082b1b;
+      border-radius: 99px;
+      padding: 0 4px;
+      margin: 0 -3px;
     }
-
-    .gh-tab-badge.has-alert {
-      border-color: rgba(255, 77, 109, 0.55);
-      background: rgba(255, 77, 109, 0.18);
-      color: #ff6b86;
-    }
-
-    .gh-tab-badge.has-review {
-      border-color: rgba(var(--neon-secondary-rgb), 0.55);
-      background: rgba(var(--neon-secondary-rgb), 0.16);
-      color: var(--neon-secondary);
-    }
+    .gh-seg.changes { color: #ff6b86; }
+    .gh-seg.awaiting { color: #ffc857; }
+    .gh-seg.draft { color: var(--text-muted); }
 
     .pin-hotkey {
       margin-left: auto;
@@ -2432,24 +2424,22 @@
             const permanent = tab.permanent || isPermanentGh;
             let ghBadgeHtml = "";
             if (isPermanentGh && state.github && state.github.status === "ready") {
-              const myN = state.github.my_pr_count || 0;
-              const reqN = state.github.review_requested_count || 0;
-              const revN = state.github.review_total_count || 0;
-              const failN = state.github.failing_ci_count || 0;
-              const totalN = myN + revN;
-              const badgeCls = failN > 0
-                ? "gh-tab-badge has-alert"
-                : reqN > 0
-                  ? "gh-tab-badge has-review"
-                  : "gh-tab-badge";
-              const label = reqN > 0
-                ? myN + " · " + reqN + " rev"
-                : String(totalN);
-              const readyN = state.github.ready_to_merge_count || 0;
-              const readyBadge = readyN > 0
-                ? '<span class="gh-tab-badge merge-ready" title="Approved and ready for you to merge">✓ ' + readyN + ' ready</span>'
-                : '';
-              ghBadgeHtml = readyBadge + '<span class="' + badgeCls + '" title="' + myN + ' open PRs, ' + reqN + ' review requested, ' + revN + ' total in review queue">' + label + '</span>';
+              // Your own open PRs by review status; empty buckets are omitted.
+              const gh = state.github;
+              const readyN = gh.ready_to_merge_count || 0;
+              const buckets = [
+                ["approved" + (readyN > 0 ? " ready" : ""), "✓", gh.approved_count, "approved" + (readyN > 0 ? " (" + readyN + " ready to merge)" : "")],
+                ["changes", "✗", gh.changes_requested_count, "changes requested"],
+                ["awaiting", "●", gh.awaiting_review_count, "awaiting review"],
+                ["draft", "◌", gh.draft_count, "draft"]
+              ].filter((b) => b[2] > 0);
+              const segments = buckets.length > 0
+                ? buckets.map((b) => '<span class="gh-seg ' + b[0] + '">' + b[1] + b[2] + '</span>').join("")
+                : '<span class="gh-seg">0</span>';
+              const tooltip = buckets.length > 0
+                ? "Your open PRs: " + buckets.map((b) => b[2] + " " + b[3]).join(", ")
+                : "No open PRs";
+              ghBadgeHtml = '<span class="gh-tab-badge" title="' + tooltip + '">' + segments + '</span>';
             }
             const pinHotkeyHtml = isPermanentGh
               ? '<kbd class="pin-hotkey">Ctrl+1</kbd>'
