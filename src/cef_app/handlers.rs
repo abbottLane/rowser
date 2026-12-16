@@ -1390,7 +1390,7 @@ mod shortcut_tests {
             super::super::controller::SIDEBAR_URL,
             &UiCommand::CreateTerminal {
                 folder_id: None,
-                pi: false,
+                agent: None,
             }
         ));
         assert!(!command_allowed_for_chrome(
@@ -1398,7 +1398,7 @@ mod shortcut_tests {
             super::super::controller::TOOLBAR_URL,
             &UiCommand::CreateTerminal {
                 folder_id: None,
-                pi: false,
+                agent: None,
             }
         ));
 

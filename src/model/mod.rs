@@ -297,7 +297,7 @@ pub enum UiCommand {
     CreateTerminal {
         folder_id: Option<String>,
         #[serde(default)]
-        pi: bool,
+        agent: Option<crate::terminal::Agent>,
     },
     CreateTab {
         #[serde(default)]

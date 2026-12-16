@@ -35,7 +35,7 @@
 ### Developer & AI Workflows
 - **Built-In GitHub PRs Dashboard (`rowser://github`, `Ctrl+1`)**: Polls your open PRs and review requests every 60 seconds via your local `gh` CLI (`gh api graphql`) on a background thread — zero OAuth secrets stored by Rowser. **Reviews I’ve Started** puts your unfinished GitHub reviews first, followed by re-requests, new commits since your review, and dismissed reviews. **Needs Action** includes these follow-ups. Untouched requests and unchanged approvals have separate lists. Opening a PR alone does not start a review. Rowser checks the 30 most recently updated open PRs in each of GitHub’s requested and reviewed searches, so a private draft not returned by either search may not appear. Cards show CI, review decisions, mergeability, diff stats, branches and comments; filter by title, repo, branch or author.
 - **Embedded Terminals (`Ctrl+2`, `+ Terminal`)**: Full interactive login shells powered by offline-bundled `@xterm/xterm` 6.0. Mouse-wheel and trackpad scrolling in alternate-screen TUIs (Pi, omp, `less`) moves one line per line scrolled, matching native terminals. Hover over a web URL or labeled hyperlink (OSC 8) to preview its destination, then click to open it in a new Rowser tab in the same folder. Automatically inherits your OS shell (`.zshrc` / Oh My Zsh / aliases), Nerd Font fallbacks, and live Rowser skin colors. Jobs keep running across tab switches and background tab sleep.
-- **Agent Browser Control (`+ Pi`, Herdr & `rowser` CLI)**: Scoped, approval-gated browser access lets terminal agents read, snapshot, screenshot (including background tabs), scroll, click, fill, and organize tabs/folders via a local Unix socket. Ships with one-click **`+ Pi`** native tool integration, persistent **Herdr** workspace linking (`Connect agents`), and a standalone `rowser` CLI for any shell-capable agent.
+- **Agent Browser Control (`+ Pi`, `+ omp`, Herdr & `rowser` CLI)**: Scoped, approval-gated browser access lets terminal agents read, snapshot, screenshot (including background tabs), scroll, click, fill, and organize tabs/folders via a local Unix socket. Ships with one-click **`+ Pi`** and **`+ omp`** native tool integration, persistent **Herdr** workspace linking (`Connect agents`), and a standalone `rowser` CLI for any shell-capable agent.
 
 ### Media, Visualizer & Skins
 - **Live Audio FFT Visualizer & Now-Playing LCD**: Real-time 24-band logarithmic FFT spectrum analyzer and zero-crossing oscilloscope driven by live system audio (`parec` PipeWire/PulseAudio `@DEFAULT_MONITOR@` on Linux) — reacts automatically to Spotify, YouTube, Twitch, X, or any playing audio with zero API keys. Queries MPRIS D-Bus for live `♪ Artist — Track` ticker metadata. Click the visualizer to cycle `BARS` → `WAVE` → `OFF`.
@@ -57,7 +57,7 @@ Sharing is **off by default** in every new terminal.
 1. Open a terminal tab and click **Browser access**.
 2. Optionally enable **Capture viewport screenshots** and/or **Allow scrolling, waking tabs and requesting actions**.
 3. Pick a scope: **Last web tab** (tied to that tab + URL), **This folder** (direct members; ends if the terminal moves), or **All web tabs**.
-4. Use the `rowser` CLI (or native Pi tools) from the shell. Click **Stop sharing** anytime to revoke access and cancel pending requests.
+4. Use the `rowser` CLI (or native Pi / omp tools) from the shell. Click **Stop sharing** anytime to revoke access and cancel pending requests.
 
 ### `rowser` CLI Reference
 
@@ -111,13 +111,14 @@ rowser delete-layout 'Study session'
 
 > **Notes:** Same-origin iframes (up to 24 documents) are included in reads/snapshots; cross-origin frames are excluded. `@ref` handles refresh on every snapshot or navigation. Fixed commands only — no arbitrary script execution or OS-wide keystrokes. Agents may open safe local `file://` documents (`.html/.htm/.xhtml/.pdf/.svg/.png/.jpg/.jpeg/.webp`); arbitrary paths, dotfiles, and other extensions are rejected. Tab annotations and workspace layout snapshots persist with the workspace.
 
-### Native Pi Coding Agent & Herdr Integration
+### Native Pi / omp Coding Agent & Herdr Integration
 
-Rowser bundles the Pi integration (`integrations/pi/rowser.ts`) directly inside its executable (you only need `pi` on your login shell `PATH`):
+Rowser bundles one agent extension (`integrations/pi/rowser.ts`) directly inside its executable. It loads in both Pi and omp on macOS and Linux; you only need `pi` or `omp` on your login shell `PATH`:
 
 - **One-click `+ Pi`:** Starts a fresh Pi session with native browser tools — reading (`rowser_status`, `rowser_tabs`, `rowser_folders`, `rowser_read`, `rowser_selection`, `rowser_snapshot`, `rowser_screenshot`), waiting & inspection (`rowser_wait`, `rowser_console`, `rowser_requests`, `rowser_extract`, `rowser_audit`), annotations & workspace layouts (`rowser_note`, `rowser_annotate`, `rowser_layouts`, `rowser_save_layout`, `rowser_restore_layout`, `rowser_delete_layout`, `rowser_export_layout`), and control (`rowser_scroll`, `rowser_click`, `rowser_click_at`, `rowser_fill`, `rowser_insert`, `rowser_press`, `rowser_new_tab`, `rowser_move_tab`, `rowser_close_tab`, `rowser_activate_tab`, `rowser_create_folder`, `rowser_navigate`, `rowser_reload`) talking directly over the local socket — screenshots arrive inline as image attachments with no temp files. Typing `pi` in `+ Terminal` also picks up the bundled launcher unless `--no-extensions` or a custom `~/.pi/agent/extensions/rowser.ts` is present.
-- **Persistent Herdr Workspaces (`Connect agents`):** Run `herdr` inside a terminal, focus your target workspace, click **Connect agents**, pick permissions and scope, and authorize all Pi panes in that workspace (auto-installing `~/.pi/agent/extensions/rowser.ts` if missing and linking `~/.local/bin/rowser` across restarts). Private link credentials are stored `0600` under `~/.pi/agent/rowser-herdr/`.
-- **Single-Process Pairing (`Pair Pi`):** For an external Pi session in tmux/Herdr, load `integrations/pi/rowser.ts`, click **Pair Pi**, and enter the 2-minute one-time code via `/rowser pair` (valid up to 24 hours; never paste codes into chat).
+- **One-click `+ omp`:** The same tools in a fresh omp session (also from the Terminal pin's context menu). Typing `omp` in any Rowser terminal loads them too, except with `--no-extensions`, `--no-tools`, `--trusted-extension`, or when `rowser.ts` is already in omp's agent `extensions/` directory (including `--profile` and `PI_CODING_AGENT_DIR` locations).
+- **Persistent Herdr Workspaces (`Connect agents`):** Run `herdr` inside a terminal, focus your target workspace, click **Connect agents**, pick permissions and scope, and authorize all Pi and omp panes in that workspace (auto-installing `~/.pi/agent/extensions/rowser.ts`, plus `~/.omp/agent/extensions/rowser.ts` when `~/.omp` exists, if missing and linking `~/.local/bin/rowser` across restarts). Private link credentials are stored `0600` under `~/.pi/agent/rowser-herdr/`.
+- **Single-Process Pairing (`Pair agent`):** For an external Pi or omp session in tmux/Herdr, load `integrations/pi/rowser.ts` (`pi -e` / `omp -e`), click **Pair agent**, and enter the 2-minute one-time code via `/rowser pair` (valid up to 24 hours; never paste codes into chat).
 
 > **Trust boundary:** Sharing grants access to processes inside the authorized shell/workspace, and page content can include untrusted prompt-injection text. Grant the narrowest scope needed and never expose secrets to untrusted tabs.
 
@@ -264,7 +265,7 @@ rowser [--data-dir <PATH>] [--url <URL>] [--devtools] [URL]
 - `src/wake_lock.rs` — Cross-platform display wake lock (`systemd-inhibit` / macOS power assertion) held during PiP playback.
 - `src/mac.rs` — Native macOS `NSApplication` / `CefAppProtocol` delegate.
 - `src/ui/` — Self-contained HTML/CSS/JS chrome (`skin.css`, `sidebar.html`, `toolbar.html`, `newtab.html`, `github.html`, `terminal.html`, `settings.html`, `pip_bar.html`, plus offline-bundled MIT-licensed `@xterm/xterm` 6.0.0, `@xterm/addon-fit` 0.11.0, and `@xterm/addon-web-links` 0.12.0).
-- `integrations/pi/` — Bundled Pi Coding Agent extension (`rowser.ts`).
+- `integrations/pi/` — Bundled agent extension (`rowser.ts`, loaded by Pi and omp) and Pi launcher; `integrations/omp/` — omp launcher.
 
 ---
 
@@ -273,7 +274,7 @@ rowser [--data-dir <PATH>] [--url <URL>] [--devtools] [URL]
 ```bash
 CEF_PATH="$HOME/.local/share/cef" cargo test
 
-# Optional: clean-launch & reconnect tests against an installed Pi coding agent
+# Optional: clean-launch & reconnect tests against installed Pi and omp agents
 PI_ROOT="$(npm root -g)/@earendil-works/pi-coding-agent" cargo test --release -- --include-ignored
 ```
 

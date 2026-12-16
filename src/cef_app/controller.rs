@@ -1125,15 +1125,15 @@ impl BrowserController {
                 Self::sync_github_on_ui(this);
             }
 
-            UiCommand::CreateTerminal { folder_id, pi } => {
+            UiCommand::CreateTerminal { folder_id, agent } => {
                 let id = {
                     let mut ctrl = this.lock().unwrap();
                     let cwd = ctrl.store.active_tab().and_then(|t| t.terminal_cwd.clone())
                         .or_else(|| std::env::var("HOME").ok()).unwrap_or_else(|| "/".into());
                     let id = ctrl.store.create_terminal(folder_id, cwd);
-                    if pi {
-                        ctrl.terminals.launch_pi.insert(id.clone());
-                        ctrl.store.rename_tab(&id, "Pi");
+                    if let Some(agent) = agent {
+                        ctrl.terminals.launch_agent.insert(id.clone(), agent);
+                        ctrl.store.rename_tab(&id, agent.title());
                     }
                     ctrl.schedule_persist_locked();
                     id
@@ -2888,7 +2888,7 @@ impl BrowserController {
             let mut out = Vec::with_capacity(tab_ids.len());
             for id in tab_ids {
                 ctrl.terminals.sessions.remove(id);
-                ctrl.terminals.launch_pi.remove(id);
+                ctrl.terminals.launch_agent.remove(id);
                 ctrl.console_log.remove(id);
                 if ctrl.visible_tab_id.as_deref() == Some(id.as_str()) {
                     ctrl.visible_tab_id = None;

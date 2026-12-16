@@ -27,6 +27,48 @@ use std::time::Duration;
 const SOCKET: &str = "ROWSER_SOCKET";
 const GRANT: &str = "ROWSER_CONTEXT_GRANT";
 const MAX_REQUEST: u64 = 64 * 1024;
+pub(crate) const EXTENSION: &[u8] = include_bytes!("../integrations/pi/rowser.ts");
+
+/// Coding agents Rowser starts with its browser tools loaded. Both run the same extension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Agent {
+    Pi,
+    Omp,
+}
+
+impl Agent {
+    const ALL: [Self; 2] = [Self::Pi, Self::Omp];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Pi => "Pi",
+            Self::Omp => "omp",
+        }
+    }
+
+    /// The command name, shadowed in each terminal by a launcher that adds the extension.
+    fn command(self) -> &'static str {
+        match self {
+            Self::Pi => "pi",
+            Self::Omp => "omp",
+        }
+    }
+
+    fn launcher(self) -> &'static [u8] {
+        match self {
+            Self::Pi => include_bytes!("../integrations/pi/launch.sh"),
+            Self::Omp => include_bytes!("../integrations/omp/launch.sh"),
+        }
+    }
+
+    fn launcher_env(self) -> &'static str {
+        match self {
+            Self::Pi => "ROWSER_PI_LAUNCHER",
+            Self::Omp => "ROWSER_OMP_LAUNCHER",
+        }
+    }
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Query {
@@ -164,16 +206,15 @@ impl Bridge {
         let listener = UnixListener::bind(&socket)?;
         let cli = dir.path().join("rowser");
         symlink(std::env::current_exe()?, &cli)?;
-        // Ship the extension inside the executable. No global Pi install, repo
+        // Ship the extension inside the executable. No global agent install, repo
         // checkout at runtime, or change to the user's shell startup files.
-        let launcher = dir.path().join("pi");
-        std::fs::write(
-            dir.path().join("rowser.ts"),
-            include_bytes!("../integrations/pi/rowser.ts"),
-        )?;
-        std::fs::write(&launcher, include_bytes!("../integrations/pi/launch.sh"))?;
-        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700))?;
-        cmd.env("ROWSER_PI_LAUNCHER", launcher);
+        std::fs::write(dir.path().join("rowser.ts"), EXTENSION)?;
+        for agent in Agent::ALL {
+            let launcher = dir.path().join(agent.command());
+            std::fs::write(&launcher, agent.launcher())?;
+            std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700))?;
+            cmd.env(agent.launcher_env(), launcher);
+        }
         let path = cmd
             .get_env("PATH")
             .map(ToOwned::to_owned)
@@ -264,19 +305,20 @@ fn size(cols: u16, rows: u16) -> PtySize {
 }
 
 impl Shell {
-    pub fn start(cwd: &Path, cols: u16, rows: u16, launch_pi: bool) -> Result<Self, String> {
+    pub fn start(cwd: &Path, cols: u16, rows: u16, agent: Option<Agent>) -> Result<Self, String> {
         // Ignore the launcher's SHELL (e.g. bash launching Rowser on a zsh
         // account). portable-pty then resolves the account shell, sets SHELL
         // and supplies login argv[0]. The PTY makes it interactive, so zsh
         // loads .zshrc and Oh My Zsh itself, exactly once.
         let mut cmd = CommandBuilder::new_default_prog();
         cmd.env_remove("SHELL");
-        if launch_pi {
+        if let Some(agent) = agent {
             // Start a dedicated process, never inject text into an existing PTY.
-            // Use an explicit interpreter so + Pi also works with noexec /tmp.
+            // Use an explicit interpreter so + Pi / + omp also work with noexec /tmp.
             cmd = CommandBuilder::new(cmd.get_shell());
             cmd.env_remove("SHELL");
-            cmd.args(["-l", "-i", "-c", r#"exec /bin/sh "$ROWSER_PI_LAUNCHER""#]);
+            let script = format!(r#"exec /bin/sh "${}""#, agent.launcher_env());
+            cmd.args(["-l", "-i", "-c", &script]);
         }
         // Finder may not supply a locale. Keep Unicode prompt glyphs intact
         // without overriding an explicit user locale.
@@ -473,45 +515,107 @@ fn process_cwd(pid: u32) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn pi_launcher_is_terminal_local_and_preserves_arguments() {
+    /// A bridge whose PATH holds a stub for each agent that prints its arguments.
+    fn launcher_fixture() -> (tempfile::TempDir, CommandBuilder, Bridge) {
         use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
         let bin = home.path().join("bin with spaces");
         std::fs::create_dir(&bin).unwrap();
-        let real = bin.join("pi");
-        std::fs::write(&real, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
-        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o700)).unwrap();
+        for agent in Agent::ALL {
+            let real = bin.join(agent.command());
+            std::fs::write(&real, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+            std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
         let mut cmd = CommandBuilder::new_default_prog();
         cmd.env("PATH", &bin);
         let bridge = Bridge::new(&mut cmd).unwrap();
+        (home, cmd, bridge)
+    }
+
+    fn launch(home: &Path, cmd: &CommandBuilder, agent: Agent, env: &[(&str, &str)], args: &[&str]) -> String {
+        // Run by name, as typed in the terminal, so PATH must resolve to the launcher.
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", &format!(r#"exec {} "$@""#, agent.command()), "sh"])
+            .args(args)
+            .env_clear()
+            .env("HOME", home)
+            .env("PATH", cmd.get_env("PATH").unwrap())
+            .envs(env.iter().copied())
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    #[test]
+    fn pi_launcher_is_terminal_local_and_preserves_arguments() {
+        let (home, cmd, bridge) = launcher_fixture();
+        let home = home.path();
         let extension = bridge._dir.path().join("rowser.ts");
-        let run = |args: &[&str]| {
-            let output = std::process::Command::new("/bin/sh")
-                .arg(cmd.get_env("ROWSER_PI_LAUNCHER").unwrap())
-                .args(args)
-                .env_clear()
-                .env("HOME", home.path())
-                .env("PATH", cmd.get_env("PATH").unwrap())
-                .output()
-                .unwrap();
-            assert!(output.status.success());
-            String::from_utf8(output.stdout).unwrap()
-        };
+        let run = |args: &[&str]| launch(home, &cmd, Agent::Pi, &[], args);
         assert_eq!(
             run(&["--continue", "a ' b"]),
             format!("--extension\n{}\n--continue\na ' b\n", extension.display())
         );
         assert_eq!(run(&["--no-extensions"]), "--no-extensions\n");
         assert_eq!(run(&["update"]), "update\n");
-        assert!(!home.path().join(".pi").exists());
+        assert!(!home.join(".pi").exists());
         drop(bridge);
         assert!(!extension.exists());
     }
 
     #[test]
+    fn omp_launcher_adds_extension_unless_opted_out_or_installed() {
+        let (home, cmd, bridge) = launcher_fixture();
+        let home = home.path();
+        let extension = bridge._dir.path().join("rowser.ts");
+        let run = |env: &[(&str, &str)], args: &[&str]| launch(home, &cmd, Agent::Omp, env, args);
+        let with = |args: &str| format!("-e\n{}\n{args}", extension.display());
+        assert_eq!(run(&[], &["--continue", "a ' b"]), with("--continue\na ' b\n"));
+        assert_eq!(run(&[], &[]), with(""));
+        // omp dispatches subcommands after a leading -e.
+        assert_eq!(run(&[], &["config", "list"]), with("config\nlist\n"));
+        for opt_out in [&["--no-extensions"][..], &["--no-tools"], &["--trusted-extension", "/x.ts"]] {
+            assert_eq!(run(&[], opt_out), opt_out.iter().map(|a| format!("{a}\n")).collect::<String>());
+        }
+        assert_eq!(run(&[], &["--", "--no-tools"]), with("--\n--no-tools\n"));
+        // A user-level copy (installed for Herdr) already loads; never register the tools twice.
+        let installed = |dir: &Path| {
+            std::fs::create_dir_all(dir.join("extensions")).unwrap();
+            std::fs::write(dir.join("extensions/rowser.ts"), EXTENSION).unwrap();
+        };
+        installed(&home.join(".omp/profiles/work/agent"));
+        assert_eq!(run(&[], &["--profile", "work"]), "--profile\nwork\n");
+        assert_eq!(run(&[], &["--profile=work"]), "--profile=work\n");
+        assert_eq!(run(&[], &["--profile", "other"]), with("--profile\nother\n"));
+        installed(&home.join("custom-agent"));
+        let custom = home.join("custom-agent");
+        // The stub prints one empty line for no arguments.
+        assert_eq!(run(&[("PI_CODING_AGENT_DIR", custom.to_str().unwrap())], &[]), "\n");
+        installed(&home.join(".omp/agent"));
+        assert_eq!(run(&[], &["-p", "hi"]), "-p\nhi\n");
+        assert!(!home.join(".pi").exists());
+    }
+
+    #[test]
     #[ignore = "requires the Pi coding agent on PATH"]
     fn clean_pi_discovers_tools_and_checks_its_own_bridge() {
+        clean_agent_discovers_tools_and_checks_its_own_bridge(
+            Agent::Pi,
+            "exec pi --offline --no-session --mode rpc -e ./probe.ts",
+        );
+    }
+
+    #[test]
+    #[ignore = "requires omp on PATH"]
+    fn clean_omp_discovers_tools_and_checks_its_own_bridge() {
+        clean_agent_discovers_tools_and_checks_its_own_bridge(
+            Agent::Omp,
+            "exec omp --offline --no-session --mode rpc -e ./probe.ts",
+        );
+    }
+
+    fn clean_agent_discovers_tools_and_checks_its_own_bridge(agent: Agent, command: &str) {
         use std::process::{Command, Stdio};
         let tmp = tempfile::tempdir().unwrap();
         // Probe Pi's actual tool registry without making a provider request.
@@ -534,11 +638,9 @@ mod tests {
         let mut process = Command::new("/bin/sh");
         process
             .current_dir(tmp.path())
-            .args([
-                "-c",
-                "exec pi --offline --no-session --mode rpc -e ./probe.ts",
-            ])
+            .args(["-c", command])
             .env_remove("HERDR_ENV")
+            // Both agents honour this, so a user-level copy of the extension can't mask the launcher.
             .env("PI_CODING_AGENT_DIR", tmp.path().join("clean-agent"))
             .stdin(Stdio::null())
             .stdout(Stdio::piped());
@@ -555,7 +657,7 @@ mod tests {
             .send(json!({"connected":true,"scope":"off","shared_tabs":0}))
             .unwrap();
         let result = child.wait_with_output().unwrap();
-        assert!(result.status.success());
+        assert!(result.status.success(), "{agent:?} exited with {:?}", result.status);
         let names: Vec<String> =
             serde_json::from_slice(&std::fs::read(tmp.path().join("tools.json")).unwrap()).unwrap();
         assert_eq!(names.len(), 31);
