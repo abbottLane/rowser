@@ -3,7 +3,7 @@ mod input;
 use super::*;
 use crate::model::{TERMINAL_URL, Tab};
 use crate::terminal::{
-    Action, Client as BridgeClient, HerdrTarget, Pairing, Query, Request, Shell, WaitSpec,
+    Action, Agent, Client as BridgeClient, HerdrTarget, Pairing, Query, Request, Shell, WaitSpec,
     appearance,
 };
 use base64::prelude::*;
@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 pub(super) struct Terminals {
     pub(super) sessions: HashMap<String, Session>,
-    // Only an explicit + Pi click launches Pi. Never replay on workspace restore.
-    pub(super) launch_pi: HashSet<String>,
+    // Only an explicit + Pi / + omp click launches an agent. Never replay on workspace restore.
+    pub(super) launch_agent: HashMap<String, Agent>,
     pair_dir: std::path::PathBuf,
     recent: Vec<String>,
     bg_keep_awake: HashMap<String, Instant>,
@@ -557,7 +557,7 @@ impl Session {
                 if self.scope == Scope::Off {
                     let _ = req
                         .reply
-                        .send(json!({"error":"Turn on sharing before pairing Pi."}));
+                        .send(json!({"error":"Turn on sharing before pairing an agent."}));
                     return None;
                 }
                 let _ = req.reply.send(self.pairing.redeem(pin, herdr.as_deref()));
@@ -565,7 +565,7 @@ impl Session {
             }
             BridgeClient::Paired(token) if !self.pairing.authorize(token) => {
                 let _ = req.reply.send(
-                    json!({"error":"Pi link expired or removed. Pair again with /rowser pair."}),
+                    json!({"error":"Agent link expired or removed. Pair again with /rowser pair."}),
                 );
                 return None;
             }
@@ -1017,7 +1017,7 @@ impl Session {
             restore
         };
         if matches!(&p.request.client, BridgeClient::Paired(token) if !pairing.authorize(token)) {
-            return fail(p, "Pi link expired. Run /rowser pair.");
+            return fail(p, "Agent link expired. Run /rowser pair.");
         }
         if let Err(reason) = access.check(&p.request.query) {
             return fail(p, reason);
@@ -1388,8 +1388,8 @@ impl BrowserController {
                 s.status = Value::Null;
                 s.next_refresh = Instant::now();
             } else {
-                let launch_pi = ctrl.terminals.launch_pi.remove(id);
-                let shell = match Shell::start(cwd.as_ref(), cols, rows, launch_pi) {
+                let agent = ctrl.terminals.launch_agent.remove(id);
+                let shell = match Shell::start(cwd.as_ref(), cols, rows, agent) {
                     Ok(shell) => shell,
                     Err(error) => {
                         drop(ctrl);
@@ -1456,7 +1456,7 @@ impl BrowserController {
                 s.elements.clear();
                 if s.pairing.forget().is_err() {
                     event = Some(
-                        json!({"warning":"Could not remove saved Pi link. Check data directory permissions."}),
+                        json!({"warning":"Could not remove saved agent link. Check data directory permissions."}),
                     );
                 }
                 s.next_refresh = Instant::now();
@@ -1519,7 +1519,7 @@ impl BrowserController {
                     let pause = scope == "pause" && s.pairing.herdr().is_some();
                     if !pause && s.pairing.forget().is_err() {
                         event = Some(
-                            json!({"warning":"Could not remove saved Pi link. Check data directory permissions."}),
+                            json!({"warning":"Could not remove saved agent link. Check data directory permissions."}),
                         );
                     }
                     Access::default()

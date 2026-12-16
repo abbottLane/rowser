@@ -1,4 +1,5 @@
 // Rowser's per-terminal protocol, not a shell command. No browser data is read at startup.
+// Pi and omp both load this file; omp maps the Pi package imports onto its own host.
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type, type Static, type TSchema } from "typebox";
 import { createHash, randomUUID } from "node:crypto";
@@ -7,7 +8,7 @@ import { homedir } from "node:os";
 import { createConnection } from "node:net";
 import { dirname, isAbsolute, join } from "node:path";
 
-const disconnected = "Rowser disconnected. Open the linked terminal, or use Browser access → Pair Pi and /rowser pair in Pi.";
+const disconnected = "Rowser disconnected. Open the linked terminal, or use Browser access → Pair agent and /rowser pair.";
 type Link = { route: string; token: string };
 type Query = string | Record<string, unknown>;
 type Workspace = { id: string; file: string };
@@ -67,7 +68,7 @@ async function resolve(link: Link | undefined, herdr: boolean) {
   const route = await privateJson(link.route);
   if (ws) {
     if (route.herdr !== ws.id || route.verifier !== createHash("sha256").update(link.token).digest("hex")) throw Error(disconnected);
-  } else if (!(route.expires > Date.now() / 1000)) throw Error("Pi pairing expired. Use /rowser pair.");
+  } else if (!(route.expires > Date.now() / 1000)) throw Error("Rowser pairing expired. Use /rowser pair.");
   return { path: address(route.endpoint), auth: `pi:${link.token}` };
 }
 
@@ -138,7 +139,7 @@ export default function rowser(pi: ExtensionAPI) {
       const busy = error instanceof Error && error.name === "AbortError";
       if (ctx.hasUI) ctx.ui.setStatus("rowser", busy ? "Rowser busy · /rowser" : "Rowser offline · /rowser pair");
       if (busy) return "Status unavailable. Check rowser_status before using browser tools.";
-      return herdr ? "Rowser disconnected. Open the linked terminal, or use Browser access → Link Herdr workspace and /rowser pair in Pi." : disconnected;
+      return herdr ? "Rowser disconnected. Open the linked terminal, or use Browser access → Link Herdr workspace and /rowser pair." : disconnected;
     }
   }
 
@@ -279,16 +280,24 @@ export default function rowser(pi: ExtensionAPI) {
     if (registered && ctx.hasUI) await permissions(ctx);
   });
   pi.on("before_agent_start", async (event, ctx) => {
-    if (!registered || !event.systemPromptOptions?.selectedTools?.includes("rowser_status")) return;
-    event.systemPromptOptions.sections.rowser_access = await permissions(ctx);
+    if (!registered) return;
+    // Pi exposes mutable prompt sections. omp passes the prompt as blocks and takes a replacement.
+    const options = event.systemPromptOptions;
+    if (options) {
+      if (options.selectedTools?.includes("rowser_status")) options.sections.rowser_access = await permissions(ctx);
+      return;
+    }
+    const prompt: unknown = event.systemPrompt;
+    if (!Array.isArray(prompt) || !pi.getActiveTools().includes("rowser_status")) return;
+    return { systemPrompt: [...prompt, `# Rowser browser access\n${await permissions(ctx)}`] } as never;
   });
   pi.registerCommand("rowser", {
-    description: "Check browser access, or /rowser pair to link Pi or a Herdr workspace",
+    description: "Check browser access, or /rowser pair to link this agent or a Herdr workspace",
     async handler(args, ctx) {
       if (ctx.mode !== "tui") return;
       try {
         if (args.trim() === "pair") {
-          const code = await ctx.ui.input(herdr ? "Browser access → Link Herdr workspace or Pair Pi" : "Rowser → Browser access → Pair Pi", "Paste the one-time code here", { timeout: 120000 });
+          const code = await ctx.ui.input(herdr ? "Browser access → Link Herdr workspace or Pair agent" : "Rowser → Browser access → Pair agent", "Paste the one-time code here", { timeout: 120000 });
           if (!code) return;
           const match = /^(herdr-)?([A-Za-z0-9]{8})-([a-f0-9]{12})$/.exec(code.trim());
           if (!match) throw Error("Invalid code format. Copy the entire code from Browser access.");
@@ -296,7 +305,7 @@ export default function rowser(pi: ExtensionAPI) {
           if (persistent) {
             if (!herdr) throw Error("Use this code inside a Herdr workspace.");
             const ws = await workspace();
-            if (!await ctx.ui.confirm(`Link Herdr workspace ${ws.id}?`, "All current and future Pi panes in this workspace will use this terminal’s browser permissions until disconnected. This replaces any previous workspace link.")) return;
+            if (!await ctx.ui.confirm(`Link Herdr workspace ${ws.id}?`, "All current and future Pi and omp panes in this workspace will use this terminal’s browser permissions until disconnected. This replaces any previous workspace link.")) return;
             await mkdir(dirname(ws.file), { recursive: true, mode: 0o700 });
             const dir = await lstat(dirname(ws.file));
             if (!dir.isDirectory() || dir.uid !== process.getuid?.() || (dir.mode & 0o077)) throw Error("Herdr link directory must be private to your account.");

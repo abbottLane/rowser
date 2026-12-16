@@ -121,7 +121,22 @@ async function testSidebar(page) {
   await pin.click({button:'right'});
   assert.equal(await page.locator('[data-ctx="gh-refresh"], [data-ctx="tab-close"]').count(), 0);
   await page.click('[data-ctx="new-pi"]');
-  assert.equal(await page.evaluate(() => window.sent.at(-1).pi), true);
+  assert.equal(await page.evaluate(() => window.sent.at(-1).agent), 'pi');
+  await pin.click({button:'right'});
+  await page.click('[data-ctx="new-omp"]');
+  assert.equal(await page.evaluate(() => window.sent.at(-1).agent), 'omp');
+  await page.click('#btn-new-omp');
+  assert.deepEqual(await page.evaluate(() => window.sent.at(-1)), {type:'create_terminal', folder_id:null, agent:'omp'});
+  await page.click('#btn-new-terminal');
+  assert.equal(await page.evaluate(() => window.sent.at(-1).agent), null);
+  // Every deck button stays on screen without clipping its label, down to the narrow layout.
+  for (const width of [420, 300, 240]) {
+    await page.setViewportSize({width, height:800});
+    const clipped = await page.locator('.deck-controls .deck-btn').evaluateAll(buttons =>
+      buttons.filter(b => b.scrollWidth > b.clientWidth + 1 || b.getBoundingClientRect().right > innerWidth).map(b => b.id));
+    assert.deepEqual(clipped, [], `width ${width}`);
+  }
+  await page.setViewportSize({width:840, height:800});
 }
 
 async function testTerminalLinks(page) {

@@ -46,7 +46,9 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Check shell scripts
-        run: bash -n run.sh scripts/install-desktop.sh scripts/bundle-macos.sh
+        run: |
+          bash -n run.sh scripts/install-desktop.sh scripts/bundle-macos.sh
+          for launcher in integrations/*/launch.sh; do sh -n "$launcher"; done
 
       - name: Run unit tests
         run: cargo test --locked

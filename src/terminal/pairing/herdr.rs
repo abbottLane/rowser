@@ -1,12 +1,12 @@
 //! Discover the focused workspace on the local default server. The renderer
-//! gets a display name and opaque choice, never a socket path or Pi link.
+//! gets a display name and opaque choice, never a socket path or agent link.
 use super::*;
+use crate::terminal::EXTENSION;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 
-const EXTENSION: &[u8] = include_bytes!("../../../integrations/pi/rowser.ts");
 const UNAVAILABLE: &str = "No local Herdr workspace found. Run herdr in this terminal, focus a workspace and try again. For another server, use Browser access and pair manually.";
 const CHANGED: &str = "Herdr changed. Open Connect agents again to check the workspace.";
-const INSTALL: &str = "Could not install the Pi extension. Check ~/.pi/agent/extensions/rowser.ts. Rowser won't overwrite a different copy.";
+const INSTALL: &str = "Could not install the Rowser agent extension. Check rowser.ts in ~/.pi/agent/extensions (and ~/.omp/agent/extensions if you use omp). Rowser won't overwrite a different copy.";
 const SAVE: &str =
     "Could not save the workspace link. Check permissions on ~/.pi/agent/rowser-herdr.";
 const DISCONNECTED: &str = "Rowser Herdr workspace not connected. Click Connect agents in the Rowser terminal header and choose a sharing scope.";
@@ -125,7 +125,10 @@ struct Workspace {
 
 pub struct Target {
     socket: PathBuf,
+    /// Pi's agent directory. Both agents' extension copies read workspace links from here.
     agent: PathBuf,
+    /// Where each installed agent auto-discovers user extensions.
+    extensions: Vec<PathBuf>,
     workspace: Workspace,
     key: String,
     choice: String,
@@ -180,12 +183,19 @@ impl Target {
                     return;
                 };
                 let socket = home.join(".config/herdr/herdr.sock");
-                let _ = tx.send(Self::lookup(socket, home.join(".pi/agent")));
+                let _ = tx.send(Self::lookup(socket, &home));
             });
         rx
     }
 
-    fn lookup(socket: PathBuf, agent: PathBuf) -> Result<Self> {
+    fn lookup(socket: PathBuf, home: &Path) -> Result<Self> {
+        let agent = home.join(".pi/agent");
+        let mut extensions = vec![agent.join("extensions")];
+        // omp loads the same extension, but only from its own agent directory.
+        let omp = home.join(".omp");
+        if omp.is_dir() {
+            extensions.push(omp.join("agent/extensions"));
+        }
         let generation = key(&socket, "")?;
         let mut stream = UnixStream::connect(&socket).map_err(|_| UNAVAILABLE)?;
         stream
@@ -218,10 +228,14 @@ impl Target {
         if generation != key(&socket, "")? {
             return Err(CHANGED);
         }
-        let install = extension_missing(&agent.join("extensions/rowser.ts"))?;
+        let mut install = false;
+        for dir in &extensions {
+            install |= extension_missing(&dir.join("rowser.ts"))?;
+        }
         Ok(Self {
             socket,
             agent,
+            extensions,
             workspace,
             key: workspace_key,
             choice: Uuid::new_v4().to_string(),
@@ -248,22 +262,24 @@ impl Target {
         if !meta.is_dir() || meta.uid() != unsafe { libc::getuid() } || meta.mode() & 0o077 != 0 {
             return Err(SAVE);
         }
-        let extensions = self.agent.join("extensions");
-        let extension = extensions.join("rowser.ts");
-        if extension_missing(&extension)? {
+        for extensions in &self.extensions {
+            let extension = extensions.join("rowser.ts");
+            if !extension_missing(&extension)? {
+                continue;
+            }
             if !self.install {
                 return Err(CHANGED);
             }
             fs::DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
-                .create(&extensions)
+                .create(extensions)
                 .map_err(|_| INSTALL)?;
-            let mut file = tempfile::NamedTempFile::new_in(&extensions).map_err(|_| INSTALL)?;
+            let mut file = tempfile::NamedTempFile::new_in(extensions).map_err(|_| INSTALL)?;
             file.write_all(EXTENSION).map_err(|_| INSTALL)?;
             file.persist_noclobber(extension).map_err(|_| INSTALL)?;
         }
-        // Publish the same private file Pi already checks on each request.
+        // Publish the same private file each agent already checks on each request.
         // Stage it before recording the verifier; roll back on publish failure.
         let mut file = tempfile::NamedTempFile::new_in(&dir).map_err(|_| SAVE)?;
         let token = Uuid::new_v4().to_string();
@@ -303,7 +319,7 @@ pub(super) mod tests {
             )
             .unwrap();
         });
-        let target = Target::lookup(root.join("herdr.sock"), root.join(".pi/agent")).unwrap();
+        let target = Target::lookup(root.join("herdr.sock"), root).unwrap();
         handle.join().unwrap();
         assert_eq!(target.description()["id"], "w9");
         target
@@ -332,5 +348,29 @@ pub(super) mod tests {
         assert_eq!(target.connect(&choice, &mut pairing), Err(INSTALL));
         assert!(!pairing.paired());
         assert_eq!(fs::read_to_string(path).unwrap(), "custom");
+    }
+
+    #[test]
+    fn install_extension_for_omp_only_when_omp_is_set_up() {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let root = root.path();
+        let listener = UnixListener::bind(root.join("herdr.sock")).unwrap();
+        let mut pairing = Pairing::restore(&root.join("terminal-links"), "tab", "test");
+        let omp = root.join(".omp/agent/extensions/rowser.ts");
+        let target = focused(root, &listener);
+        assert_eq!(target.extensions.len(), 1);
+        fs::create_dir(root.join(".omp")).unwrap();
+        // Pi already has this copy; omp still needs one.
+        let pi = root.join(".pi/agent/extensions/rowser.ts");
+        fs::create_dir_all(pi.parent().unwrap()).unwrap();
+        fs::write(&pi, EXTENSION).unwrap();
+        let target = focused(root, &listener);
+        assert_eq!(target.description()["install"], true);
+        let choice = target.choice.clone();
+        target.connect(&choice, &mut pairing).unwrap();
+        assert!(pairing.paired());
+        assert_eq!(fs::read(&omp).unwrap(), EXTENSION);
+        assert_eq!(fs::read(&pi).unwrap(), EXTENSION);
+        assert_eq!(focused(root, &listener).description()["install"], false);
     }
 }

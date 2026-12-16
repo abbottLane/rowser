@@ -191,8 +191,8 @@
       el('agentNote').classList.toggle('error', !target);
       el('workspaceName').textContent = target ? `${target.label || 'Workspace'} · ${target.id}` : 'Not connected';
       el('agentNote').textContent = msg.agentError ||
-        'Share with all current and future Pi panes in this workspace until disconnected. Replaces its previous link.' +
-        (target.install ? ' This installs Rowser in ~/.pi/agent/extensions. Start a new Pi pane for first use.' : ' Send a prompt in Pi to use the link.');
+        'Share with all current and future Pi and omp panes in this workspace until disconnected. Replaces its previous link.' +
+        (target.install ? ' This installs the Rowser extension for Pi (and omp, if set up). Start a new agent pane for first use.' : ' Send a prompt in Pi or omp to use the link.');
     } else if (msg.appearance) {
       const options = msg.appearance;
       // Ghostty bundles JetBrains Mono. Use an installed Nerd Font when the
@@ -226,15 +226,15 @@
       el('herdr').hidden = el('invite').hidden = msg.scope === 'off' || msg.paired || !!msg.invite;
       el('pause').hidden = !msg.herdr || msg.scope === 'off';
       el('unpair').hidden = !msg.paired && !msg.invite;
-      el('unpair').textContent = msg.herdr ? 'Disconnect Herdr workspace' : msg.paired ? 'Disconnect Pi' : 'Cancel pairing';
+      el('unpair').textContent = msg.herdr ? 'Disconnect Herdr workspace' : msg.paired ? 'Disconnect agent' : 'Cancel pairing';
       el('pin').hidden = !msg.invite;
       el('pin').value = msg.invite || '';
-      el('pairNote').textContent = msg.herdr ? `Herdr ${msg.herdr} linked. Each time you share, all Pi panes in that workspace have access. Stop sharing also disconnects the workspace.` :
-        msg.paired ? 'Paired for up to 24 hours. Sharing this terminal also shares with the paired Pi process, including after a restart.' :
-        msg.invite?.startsWith('herdr-') ? 'Run /rowser pair in one Pi pane in Herdr. Paste this code into the dialog within 2 minutes, never into chat. This links the whole workspace across Rowser restarts.' :
-        msg.invite ? 'Copy this code into the /rowser pair dialog in Pi within 2 minutes. Never send it in chat.' :
+      el('pairNote').textContent = msg.herdr ? `Herdr ${msg.herdr} linked. Each time you share, all Pi and omp panes in that workspace have access. Stop sharing also disconnects the workspace.` :
+        msg.paired ? 'Paired for up to 24 hours. Sharing this terminal also shares with the paired agent process, including after a restart.' :
+        msg.invite?.startsWith('herdr-') ? 'Run /rowser pair in one Pi or omp pane in Herdr. Paste this code into the dialog within 2 minutes, never into chat. This links the whole workspace across Rowser restarts.' :
+        msg.invite ? 'Copy this code into the /rowser pair dialog in Pi or omp within 2 minutes. Never send it in chat.' :
         msg.scope === 'off' ? 'Choose a scope first, then reopen this menu to pair a persistent pane.' :
-        'Choose which Pi agents should follow this terminal’s sharing permissions.';
+        'Choose which Pi or omp agents should follow this terminal’s sharing permissions.';
       promptKey = msg.prompt?.key;
       el('approval').hidden = !promptKey;
       el('target').textContent = msg.prompt?.url || '';
@@ -248,12 +248,12 @@
       }
       el('agents').hidden = !!msg.invite;
       el('agents').disabled = !msg.ready;
-      const link = msg.herdr ? `Herdr ${msg.herdr}` : 'Pi';
+      const link = msg.herdr ? `Herdr ${msg.herdr}` : 'Agent';
       const state = msg.scope === 'off' ? 'paused' : msg.piSeen ? 'connected' : 'linked';
       el('agents').textContent = msg.paired ? `${link} · ${state}` : 'Connect agents';
       el('agents').classList.toggle('linked', !!msg.paired && msg.scope !== 'off');
       el('agents').title = msg.paired ? (msg.scope === 'off' ? 'Choose a scope to resume sharing' :
-        `${msg.piSeen ? 'Pi has contacted this terminal' : 'Waiting for a Pi request'} · ${msg.label} · read${msg.screenshots ? ' · screenshots' : ''}${msg.control ? ' · control' : ''}`) : 'Share browser tabs with Pi in a local Herdr workspace';
+        `${msg.piSeen ? 'The agent has contacted this terminal' : 'Waiting for an agent request'} · ${msg.label} · read${msg.screenshots ? ' · screenshots' : ''}${msg.control ? ' · control' : ''}`) : 'Share browser tabs with Pi or omp in a local Herdr workspace';
       el('access').hidden = el('access').disabled = false;
       el('access').textContent = (msg.scope === 'off' ? 'Browser access: ' : 'Sharing: ') + msg.label +
         (msg.screenshots ? ' · screenshots' : '') + (msg.control ? ' · control' : '') + (msg.autoApprove ? ' · auto-approve' : '') + ' ▾';
