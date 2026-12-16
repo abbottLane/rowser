@@ -100,6 +100,48 @@
   };
   term.onResize(({cols, rows}) => send({type: 'resize', cols, rows}));
   term.onData(data => { if (connected) send({type: 'input', data}); });
+  // xterm.js sends one report (or arrow key) per wheel event however far it
+  // scrolled, and damps small trackpad deltas to 30%. Alternate-screen TUIs
+  // such as Pi scroll one line per report on macOS, so send one per line like
+  // native terminals, at the same pixel rate as scrollback scrolling.
+  let sgrMouse = false, wheelCarry = 0;
+  term.parser.registerCsiHandler({prefix: '?', final: 'h'}, params => {
+    if (params.includes(1006)) sgrMouse = true;
+    return false;
+  });
+  term.parser.registerCsiHandler({prefix: '?', final: 'l'}, params => {
+    if (params.includes(1006) || params.includes(1016)) sgrMouse = false;
+    return false;
+  });
+  term.parser.registerEscHandler({final: 'c'}, () => { sgrMouse = false; return false; });
+  const screen = term.element.querySelector('.xterm-screen');
+  term.attachCustomWheelEventHandler(event => {
+    const mode = term.modes.mouseTrackingMode;
+    const reporting = mode !== 'none' && mode !== 'x10';
+    if (event.shiftKey || !event.deltaY || !(reporting ? sgrMouse : term.buffer.active.type === 'alternate')) return true;
+    event.preventDefault();
+    const rect = screen.getBoundingClientRect();
+    const lines = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? event.deltaY :
+      event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? event.deltaY * term.rows :
+      event.deltaY * term.rows / rect.height;
+    if (Math.sign(lines) !== Math.sign(wheelCarry)) wheelCarry = 0;
+    wheelCarry += lines * term.options.scrollSensitivity;
+    const count = Math.trunc(Math.abs(wheelCarry));
+    if (!count || !connected) return false;
+    wheelCarry %= 1;
+    let report;
+    if (reporting) {
+      const clamp = (value, max) => Math.min(max, Math.max(1, value));
+      const col = clamp(Math.floor((event.clientX - rect.left) * term.cols / rect.width) + 1, term.cols);
+      const row = clamp(Math.floor((event.clientY - rect.top) * term.rows / rect.height) + 1, term.rows);
+      const button = (event.deltaY < 0 ? 64 : 65) | (event.altKey ? 8 : 0) | (event.ctrlKey ? 16 : 0);
+      report = `\x1b[<${button};${col};${row}M`;
+    } else {
+      report = (term.modes.applicationCursorKeysMode ? '\x1bO' : '\x1b[') + (event.deltaY < 0 ? 'A' : 'B');
+    }
+    send({type: 'input', data: report.repeat(count)});
+    return false;
+  });
   new ResizeObserver(() => fit.fit()).observe(el('screen'));
   window.addEventListener('focus', () => { if (!el('options').matches(':popover-open')) term.focus(); });
   for (const scope of ['page', 'folder', 'workspace', 'pause', 'revoke']) {
@@ -137,6 +179,7 @@
   el('restart').onclick = () => {
     el('restart').hidden = true;
     term.reset();
+    sgrMouse = false;
     open();
   };
   window.terminalEvent = msg => {

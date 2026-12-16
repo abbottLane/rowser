@@ -165,6 +165,18 @@ async function testTerminalLinks(page) {
   assert.equal(await inputs(), 0);
   await page.mouse.click(...point(3, 5));
   assert.ok(await inputs() > 0);
+
+  // Alternate-screen TUIs scroll one line per report, so send one per line scrolled.
+  const wheel = async (lines, setup) => {
+    await page.evaluate(output => { window.sent = []; window.terminalEvent({output}); }, Buffer.from(setup).toString('base64'));
+    await page.waitForFunction(() => window.sent.some(m => m.type === 'ack'));
+    await page.mouse.move(...point(4, 2));
+    await page.mouse.wheel(0, (lines + Math.sign(lines) / 2) * box.height / rows);
+    return page.evaluate(() => window.sent.filter(m => m.type === 'input').map(m => m.data).join(''));
+  };
+  assert.equal(await wheel(3, '\x1b[?1006h'), '\x1b[<65;5;3M'.repeat(3));
+  assert.equal(await wheel(-2, '\x1b[?1000l\x1b[?1049h'), '\x1b[A'.repeat(2));
+  assert.equal(await wheel(4, '\x1b[?1h'), '\x1bOB'.repeat(4));
   assert.equal(page.url(), 'http://fixture/terminal.html');
 }
 
