@@ -255,20 +255,26 @@ impl WorkspaceStore {
 
     /// Pin one dedicated terminal without opening a PTY or changing the active tab.
     /// On upgrade reuse a plain, unfiled shell so its tab-bound Herdr link survives.
-    /// Never turn an ordinary navigation to the internal URL into a shell.
+    /// Also recovers a permanent terminal tab whose `terminal_cwd` was stripped by an
+    /// older build, while never turning an ordinary navigation to the internal URL
+    /// into a shell.
     pub fn ensure_permanent_terminal_tab(&mut self) -> String {
         let existing = self
             .state
             .tabs
             .iter()
             .filter(|t| {
-                t.terminal_cwd.is_some()
+                t.id != GITHUB_TAB_ID
                     && t.url == super::TERMINAL_URL
-                    && (t.permanent || (t.folder_id.is_none() && t.custom_title.is_none()))
+                    && (t.permanent
+                        || (t.terminal_cwd.is_some()
+                            && t.folder_id.is_none()
+                            && t.custom_title.is_none()))
             })
             .min_by_key(|t| {
                 (
                     !t.permanent,
+                    t.terminal_cwd.is_none(),
                     Some(&t.id) != self.state.active_tab_id.as_ref(),
                     t.order,
                 )
@@ -2164,6 +2170,40 @@ mod tests {
         assert_eq!(pins[0].id, pin_id1);
         assert!(pins[0].pinned && pins[0].terminal_cwd.is_some());
         assert_eq!(pins[0].title, "Terminal");
+    }
+
+    #[test]
+    fn permanent_terminal_recovers_missing_cwd_without_duplicating() {
+        let mut store = WorkspaceStore::new_default();
+        let gh = store.ensure_permanent_github_tab();
+        let pin_id = store.ensure_permanent_terminal_tab();
+        let ordinary = store.create_tab(Some(crate::model::TERMINAL_URL.into()), None, false);
+        store.pin_tab(&ordinary.id, true);
+
+        // Simulate an older build clearing `terminal_cwd` on the persisted permanent terminal tab.
+        store
+            .state
+            .tabs
+            .iter_mut()
+            .find(|t| t.id == pin_id)
+            .unwrap()
+            .terminal_cwd = None;
+
+        let mut store = WorkspaceStore::from_state(store.state);
+        let recovered_id = store.ensure_permanent_terminal_tab();
+        assert_eq!(recovered_id, pin_id);
+
+        let perm_terminals: Vec<_> = store
+            .state
+            .tabs
+            .iter()
+            .filter(|t| t.permanent && t.id != gh)
+            .collect();
+        assert_eq!(perm_terminals.len(), 1);
+        assert_eq!(perm_terminals[0].id, pin_id);
+        assert!(perm_terminals[0].terminal_cwd.is_some());
+        assert!(!store.tab(&ordinary.id).unwrap().permanent);
+        assert!(store.tab(&ordinary.id).unwrap().terminal_cwd.is_none());
     }
 
     #[test]
