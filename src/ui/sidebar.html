@@ -352,34 +352,85 @@
       box-shadow: 0 0 12px rgba(var(--neon-primary-rgb), 0.22);
     }
 
-    .gh-tab-badge {
-      margin-left: auto;
-      font-family: var(--font-mono);
+    .pinned-card.has-gh-strip {
+      flex-direction: column;
+      align-items: stretch;
+      justify-content: center;
+      gap: 5px;
+      height: auto;
+      padding: 6px 8px 7px;
+    }
+
+    .pinned-card-main {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .gh-pr-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .gh-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      font-family: var(--font-ui);
       font-size: 9.5px;
-      font-weight: 800;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: 0.01em;
+      line-height: 15px;
       padding: 1px 6px;
       border-radius: 99px;
-      border: 1px solid rgba(var(--neon-primary-rgb), 0.38);
-      background: rgba(var(--neon-primary-rgb), 0.14);
-      color: var(--neon-primary);
-      flex-shrink: 0;
-      line-height: 15px;
-      display: inline-flex;
-      gap: 6px;
+      border: 1px solid transparent;
       white-space: nowrap;
     }
 
-    .gh-seg.approved { color: #38f59a; }
-    .gh-seg.approved.ready {
+    .gh-chip.ready {
       background: #38f59a;
-      color: #082b1b;
-      border-radius: 99px;
-      padding: 0 4px;
-      margin: 0 -3px;
+      border-color: #38f59a;
+      color: #062416;
+      font-weight: 700;
     }
-    .gh-seg.changes { color: #ff6b86; }
-    .gh-seg.awaiting { color: #ffc857; }
-    .gh-seg.draft { color: var(--text-muted); }
+
+    .gh-chip.reviewed {
+      background: rgba(86, 212, 255, 0.13);
+      border-color: rgba(86, 212, 255, 0.34);
+      color: #7ee3ff;
+    }
+
+    .gh-chip.unreviewed {
+      background: rgba(245, 196, 81, 0.12);
+      border-color: rgba(245, 196, 81, 0.32);
+      color: #f6cd6b;
+    }
+
+    .gh-chip.draft {
+      background: rgba(255, 255, 255, 0.06);
+      border-color: rgba(255, 255, 255, 0.15);
+      color: var(--text-secondary);
+    }
+
+    .gh-tab-badge {
+      margin-left: auto;
+      font-family: var(--font-ui);
+      font-size: 9.5px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      padding: 1px 6px;
+      border-radius: 99px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--text-muted);
+      flex-shrink: 0;
+      line-height: 15px;
+      white-space: nowrap;
+    }
 
     .pin-hotkey {
       margin-left: auto;
@@ -2423,33 +2474,45 @@
             const isPermanentTerm = Boolean(tab.permanent && tab.terminal_cwd != null);
             const permanent = tab.permanent || isPermanentGh;
             let ghBadgeHtml = "";
+            let ghStripHtml = "";
             if (isPermanentGh && state.github && state.github.status === "ready") {
-              // Your own open PRs by review status; empty buckets are omitted.
+              // Your own open PRs partitioned into 4 lifecycle buckets; empty buckets are omitted.
               const gh = state.github;
-              const readyN = gh.ready_to_merge_count || 0;
               const buckets = [
-                ["approved" + (readyN > 0 ? " ready" : ""), "✓", gh.approved_count, "approved" + (readyN > 0 ? " (" + readyN + " ready to merge)" : "")],
-                ["changes", "✗", gh.changes_requested_count, "changes requested"],
-                ["awaiting", "●", gh.awaiting_review_count, "awaiting review"],
-                ["draft", "◌", gh.draft_count, "draft"]
-              ].filter((b) => b[2] > 0);
-              const segments = buckets.length > 0
-                ? buckets.map((b) => '<span class="gh-seg ' + b[0] + '">' + b[1] + b[2] + '</span>').join("")
-                : '<span class="gh-seg">0</span>';
-              const tooltip = buckets.length > 0
-                ? "Your open PRs: " + buckets.map((b) => b[2] + " " + b[3]).join(", ")
-                : "No open PRs";
-              ghBadgeHtml = '<span class="gh-tab-badge" title="' + tooltip + '">' + segments + '</span>';
+                { cls: "ready", count: gh.ready_to_merge_count || 0, label: (n) => "✓ " + n + " ready", tip: (n) => n + " ready to merge" },
+                { cls: "reviewed", count: gh.reviewed_count || 0, label: (n) => n + " reviewed", tip: (n) => n + " with review" },
+                { cls: "unreviewed", count: gh.unreviewed_count || 0, label: (n) => n + " no review", tip: (n) => n + " out with no review yet" },
+                { cls: "draft", count: gh.draft_count || 0, label: (n) => n + " draft", tip: (n) => n + " in draft" }
+              ].filter((b) => b.count > 0);
+              if (buckets.length > 0) {
+                const stripTip = "Your open PRs: " + buckets.map((b) => b.tip(b.count)).join(", ");
+                ghStripHtml =
+                  '<div class="gh-pr-strip" title="' + escapeHtml(stripTip) + '">' +
+                    buckets.map((b) =>
+                      '<span class="gh-chip ' + b.cls + '" title="' + escapeHtml(b.tip(b.count)) + '">' + b.label(b.count) + '</span>'
+                    ).join("") +
+                  '</div>';
+              } else {
+                ghBadgeHtml = '<span class="gh-tab-badge" title="No open PRs">0 PRs</span>';
+              }
             }
             const pinHotkeyHtml = isPermanentGh
               ? '<kbd class="pin-hotkey">Ctrl+1</kbd>'
               : (isPermanentTerm ? '<kbd class="pin-hotkey">Ctrl+2</kbd>' : '');
+            const cardClasses =
+              "pinned-card" +
+              (permanent ? " permanent" : "") +
+              (ghStripHtml ? " has-gh-strip" : "") +
+              (isActive ? " active" : "") +
+              (isUnloaded && !permanent ? " unloaded" : "");
+            const mainRowHtml =
+              renderFaviconHtml(tab) +
+              renderTabTitleHtml(tab, title) +
+              ghBadgeHtml +
+              pinHotkeyHtml;
             return (
-              '<div class="pinned-card' + (permanent ? " permanent" : "") + (isActive ? " active" : "") + (isUnloaded && !permanent ? " unloaded" : "") + '" data-tab-id="' + escapeHtml(tab.id) + '" title="' + escapeHtml(getTabTooltip(tab, title)) + '">' +
-                renderFaviconHtml(tab) +
-                renderTabTitleHtml(tab, title) +
-                ghBadgeHtml +
-                pinHotkeyHtml +
+              '<div class="' + cardClasses + '" data-tab-id="' + escapeHtml(tab.id) + '" title="' + escapeHtml(getTabTooltip(tab, title)) + '">' +
+                (ghStripHtml ? '<div class="pinned-card-main">' + mainRowHtml + '</div>' + ghStripHtml : mainRowHtml) +
               '</div>'
             );
           }).join("");

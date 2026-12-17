@@ -109,8 +109,13 @@ async function testSidebar(page) {
       {id:'pin', url:'https://example.org', pinned:true, order:0},
       {id:'shell', title:'Terminal', url:'rowser://terminal/', terminal_cwd:'/tmp', permanent:true, pinned:true, order:5},
       {id:'gh', title:'GitHub PRs', url:'rowser://github', permanent:true, pinned:true, order:1}
-    ], active_tab_id:'shell', github:{status:'ready', my_pr_count:3}
+    ], active_tab_id:'shell', github:{
+      status:'ready', my_pr_count:6,
+      ready_to_merge_count:1, reviewed_count:2, unreviewed_count:2, draft_count:1
+    }
   }));
+  const ghChips = await page.locator('[data-tab-id="gh"] .gh-chip').allTextContents();
+  assert.deepEqual(ghChips, ['✓ 1 ready', '2 reviewed', '2 no review', '1 draft']);
   const cards = await page.locator('.pinned-card').evaluateAll(nodes => nodes.map(n => [n.dataset.tabId, n.offsetWidth]));
   assert.deepEqual(cards.map(c => c[0]), ['gh', 'shell', 'pin']);
   assert.ok(cards[0][1] === cards[1][1] && cards[1][1] > cards[2][1]);

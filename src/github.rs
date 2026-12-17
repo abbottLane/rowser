@@ -45,6 +45,15 @@ query RowserPullRequests {
         repository { nameWithOwner viewerPermission }
         author { login avatarUrl }
         comments { totalCount }
+        latestReviews(last: 20) {
+          nodes {
+            state
+            author {
+              __typename
+              login
+            }
+          }
+        }
         commits(last: 1) {
           nodes {
             commit {
@@ -113,6 +122,8 @@ pub struct GithubPr {
     pub mergeable: String,
     /// An approved PR in the viewer's author queue that GitHub reports ready to merge.
     pub ready_to_merge: bool,
+    /// Whether another (non-bot) reviewer has submitted a review on this PR.
+    pub has_review: bool,
     pub created_at: String,
     pub updated_at: String,
     /// `author`, `review_requested`, `re_requested`, or `reviewed`.
@@ -124,16 +135,15 @@ pub struct GithubPr {
 }
 
 /// Compact summary included in `WorkspaceSnapshot` so the sidebar badge stays live.
-/// Counts cover only the viewer's own open PRs, bucketed by review status; drafts
-/// are their own bucket so the buckets sum to `my_pr_count`.
+/// Counts cover only the viewer's own open PRs, partitioned into 4 disjoint buckets
+/// that sum to `my_pr_count`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GithubSummary {
     pub status: String,
     pub my_pr_count: usize,
-    pub approved_count: usize,
     pub ready_to_merge_count: usize,
-    pub changes_requested_count: usize,
-    pub awaiting_review_count: usize,
+    pub reviewed_count: usize,
+    pub unreviewed_count: usize,
     pub draft_count: usize,
 }
 
@@ -176,14 +186,13 @@ impl GithubPrSnapshot {
         for pr in &self.my_prs {
             if pr.is_draft {
                 summary.draft_count += 1;
-                continue;
+            } else if pr.ready_to_merge {
+                summary.ready_to_merge_count += 1;
+            } else if pr.has_review {
+                summary.reviewed_count += 1;
+            } else {
+                summary.unreviewed_count += 1;
             }
-            match pr.review_decision.as_str() {
-                "APPROVED" => summary.approved_count += 1,
-                "CHANGES_REQUESTED" => summary.changes_requested_count += 1,
-                _ => summary.awaiting_review_count += 1,
-            }
-            summary.ready_to_merge_count += usize::from(pr.ready_to_merge);
         }
         summary
     }
@@ -634,6 +643,32 @@ fn parse_pr_nodes(nodes_val: Option<&Value>, relation: &str) -> Vec<GithubPr> {
                 Some("ADMIN" | "MAINTAIN" | "WRITE")
             );
 
+        let has_peer_review = node
+            .pointer("/latestReviews/nodes")
+            .and_then(Value::as_array)
+            .is_some_and(|reviews| {
+                reviews.iter().any(|rev| {
+                    let active_state = matches!(
+                        rev.get("state").and_then(Value::as_str),
+                        Some("APPROVED" | "CHANGES_REQUESTED" | "COMMENTED")
+                    );
+                    if !active_state {
+                        return false;
+                    }
+                    let is_bot = rev
+                        .pointer("/author/__typename")
+                        .and_then(Value::as_str)
+                        == Some("Bot");
+                    let reviewer = rev
+                        .pointer("/author/login")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    !is_bot && !reviewer.eq_ignore_ascii_case(&author)
+                })
+            });
+        let has_review =
+            matches!(review_decision.as_str(), "APPROVED" | "CHANGES_REQUESTED") || has_peer_review;
+
         // latestReviews excludes drafts. A pending review may also coexist
         // with an older approval; never treat that as a finished review.
         let pending = node
@@ -672,6 +707,7 @@ fn parse_pr_nodes(nodes_val: Option<&Value>, relation: &str) -> Vec<GithubPr> {
             ci_state,
             mergeable,
             ready_to_merge,
+            has_review,
             created_at,
             updated_at,
             review_relation: relation.to_string(),
@@ -934,12 +970,76 @@ mod tests {
             Some("APPROVED")
         );
 
-        // Only authored PRs count: approved PR_1 and draft PR_2; review queue ignored.
+        // Only authored PRs count: reviewed (not merge-ready) PR_1 and draft PR_2; review queue ignored.
         let summary = snap.summary();
         assert_eq!(summary.my_pr_count, 2);
-        assert_eq!(summary.approved_count, 1);
+        assert_eq!(summary.ready_to_merge_count, 0);
+        assert_eq!(summary.reviewed_count, 1);
+        assert_eq!(summary.unreviewed_count, 0);
         assert_eq!(summary.draft_count, 1);
-        assert_eq!(summary.changes_requested_count, 0);
-        assert_eq!(summary.awaiting_review_count, 0);
+    }
+
+    #[test]
+    fn summary_buckets_partition_authored_prs_and_ignore_bots_and_self_reviews() {
+        use serde_json::json;
+        let data = json!({"data": {
+            "myPrs": {"nodes": [
+                {
+                    "title": "Ready", "url": "https://github.com/org/repo/pull/1",
+                    "author": {"login": "alice"}, "isDraft": false,
+                    "reviewDecision": "APPROVED", "mergeable": "MERGEABLE",
+                    "mergeStateStatus": "CLEAN", "repository": {"viewerPermission": "WRITE"}
+                },
+                {
+                    "title": "Commented by teammate", "url": "https://github.com/org/repo/pull/2",
+                    "author": {"login": "alice"}, "isDraft": false,
+                    "reviewDecision": "REVIEW_REQUIRED",
+                    "latestReviews": {"nodes": [
+                        {"state": "COMMENTED", "author": {"__typename": "User", "login": "bob"}}
+                    ]}
+                },
+                {
+                    "title": "Changes requested", "url": "https://github.com/org/repo/pull/3",
+                    "author": {"login": "alice"}, "isDraft": false,
+                    "reviewDecision": "CHANGES_REQUESTED"
+                },
+                {
+                    "title": "Only bot and self comments", "url": "https://github.com/org/repo/pull/4",
+                    "author": {"login": "Alice"}, "isDraft": false,
+                    "reviewDecision": "REVIEW_REQUIRED",
+                    "latestReviews": {"nodes": [
+                        {"state": "COMMENTED", "author": {"__typename": "Bot", "login": "copilot-pull-request-reviewer"}},
+                        {"state": "COMMENTED", "author": {"__typename": "User", "login": "alice"}},
+                        {"state": "DISMISSED", "author": {"__typename": "User", "login": "carol"}}
+                    ]}
+                },
+                {
+                    "title": "Brand new", "url": "https://github.com/org/repo/pull/5",
+                    "author": {"login": "alice"}, "isDraft": false
+                },
+                {
+                    "title": "Draft with review", "url": "https://github.com/org/repo/pull/6",
+                    "author": {"login": "alice"}, "isDraft": true,
+                    "reviewDecision": "APPROVED"
+                }
+            ]},
+            "reviewRequested": {"nodes": [
+                {"title": "Others PR", "url": "https://github.com/org/repo/pull/99", "author": {"login": "bob"}}
+            ]}
+        }});
+        let snap = parse_graphql_response(&data.to_string(), 1).unwrap();
+        let summary = snap.summary();
+        assert_eq!(summary.my_pr_count, 6);
+        assert_eq!(summary.ready_to_merge_count, 1);
+        assert_eq!(summary.reviewed_count, 2);
+        assert_eq!(summary.unreviewed_count, 2);
+        assert_eq!(summary.draft_count, 1);
+        assert_eq!(
+            summary.ready_to_merge_count
+                + summary.reviewed_count
+                + summary.unreviewed_count
+                + summary.draft_count,
+            summary.my_pr_count
+        );
     }
 }
