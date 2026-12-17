@@ -210,7 +210,7 @@ if command -v codesign >/dev/null 2>&1; then
 fi
 
 if command -v xattr >/dev/null 2>&1; then
-    xattr -dr com.apple.quarantine "$APP_BUNDLE" 2>/dev/null || true
+    xattr -d com.apple.quarantine "$APP_BUNDLE" 2>/dev/null || true
 fi
 
 echo "[rowser] Packaged macOS app bundle at: $APP_BUNDLE"
