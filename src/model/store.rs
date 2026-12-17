@@ -294,6 +294,31 @@ impl WorkspaceStore {
         tab.pinned = true;
         tab.terminal_cwd
             .get_or_insert_with(|| std::env::var("HOME").unwrap_or_else(|_| "/".into()));
+
+        // Clean up any duplicate permanent terminal tabs (e.g. a broken zombie without
+        // `terminal_cwd` left behind before recovery existed).
+        let mut removed_any = false;
+        let mut removed_active = false;
+        self.state.tabs.retain_mut(|t| {
+            if t.id == id || t.id == GITHUB_TAB_ID || !t.permanent || t.url != super::TERMINAL_URL {
+                return true;
+            }
+            if t.terminal_cwd.is_none() {
+                removed_any = true;
+                if self.state.active_tab_id.as_deref() == Some(t.id.as_str()) {
+                    removed_active = true;
+                }
+                return false;
+            }
+            t.permanent = false;
+            true
+        });
+        if removed_active {
+            self.state.active_tab_id = Some(id.clone());
+        }
+        if removed_any {
+            self.normalize_tab_container_orders(&None);
+        }
         id
     }
 
@@ -2204,6 +2229,61 @@ mod tests {
         assert!(perm_terminals[0].terminal_cwd.is_some());
         assert!(!store.tab(&ordinary.id).unwrap().permanent);
         assert!(store.tab(&ordinary.id).unwrap().terminal_cwd.is_none());
+    }
+
+    #[test]
+    fn permanent_terminal_removes_broken_duplicate_zombie_tab() {
+        let mut store = WorkspaceStore::new_default();
+        let gh = store.ensure_permanent_github_tab();
+        let zombie = store.create_tab(Some(crate::model::TERMINAL_URL.into()), None, true);
+        store
+            .state
+            .tabs
+            .iter_mut()
+            .find(|t| t.id == zombie.id)
+            .unwrap()
+            .permanent = true;
+        store
+            .state
+            .tabs
+            .iter_mut()
+            .find(|t| t.id == zombie.id)
+            .unwrap()
+            .pinned = true;
+
+        let healthy_id = store.create_terminal(None, "/tmp".into());
+        store
+            .state
+            .tabs
+            .iter_mut()
+            .find(|t| t.id == healthy_id)
+            .unwrap()
+            .permanent = true;
+        store
+            .state
+            .tabs
+            .iter_mut()
+            .find(|t| t.id == healthy_id)
+            .unwrap()
+            .pinned = true;
+
+        // Point active_tab_id at the broken zombie to verify it redirects cleanly.
+        store.state.active_tab_id = Some(zombie.id.clone());
+
+        let mut store = WorkspaceStore::from_state(store.state);
+        let chosen = store.ensure_permanent_terminal_tab();
+        assert_eq!(chosen, healthy_id);
+        assert!(store.tab(&zombie.id).is_none());
+        assert_eq!(store.state.active_tab_id.as_deref(), Some(healthy_id.as_str()));
+
+        let perm_terminals: Vec<_> = store
+            .state
+            .tabs
+            .iter()
+            .filter(|t| t.permanent && t.id != gh)
+            .collect();
+        assert_eq!(perm_terminals.len(), 1);
+        assert_eq!(perm_terminals[0].id, healthy_id);
     }
 
     #[test]
