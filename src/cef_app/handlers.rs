@@ -15,6 +15,7 @@ pub enum ChromeRole {
     Sidebar,
     Toolbar,
     PipBar,
+    DownloadsPopup,
 }
 
 fn is_safe_http_url(url: &str) -> bool {
@@ -61,6 +62,7 @@ fn expected_chrome_url(role: ChromeRole) -> &'static str {
         ChromeRole::Sidebar => super::controller::SIDEBAR_URL,
         ChromeRole::Toolbar => super::controller::TOOLBAR_URL,
         ChromeRole::PipBar => super::pip::PIP_BAR_URL,
+        ChromeRole::DownloadsPopup => super::controller::DOWNLOADS_POPUP_URL,
     }
 }
 
@@ -87,11 +89,16 @@ fn command_allowed_for_chrome(role: ChromeRole, frame_url: &str, cmd: &UiCommand
                 | UiCommand::ZoomReset
                 | UiCommand::ResolvePermission { .. }
                 | UiCommand::Navigate { .. }
+                | UiCommand::ToggleDownloadsPopup
+                | UiCommand::CloseDownloadsPopup
+                | UiCommand::OpenDownloads
+                | UiCommand::OpenDownloadsFolder
         ),
         ChromeRole::Sidebar => matches!(
             cmd,
             UiCommand::RequestState
                 | UiCommand::OpenSettings
+                | UiCommand::OpenDownloads
                 | UiCommand::OpenGithub
                 | UiCommand::OpenTerminal
                 | UiCommand::SuspendInactiveTabs
@@ -131,6 +138,21 @@ fn command_allowed_for_chrome(role: ChromeRole, frame_url: &str, cmd: &UiCommand
                 | UiCommand::SetPipCorner { .. }
                 | UiCommand::PopoutPip
         ),
+        ChromeRole::DownloadsPopup => matches!(
+            cmd,
+            UiCommand::RequestState
+                | UiCommand::CloseDownloadsPopup
+                | UiCommand::OpenDownloads
+                | UiCommand::OpenDownloadsFolder
+                | UiCommand::RevealDownload { .. }
+                | UiCommand::OpenDownload { .. }
+                | UiCommand::PauseDownload { .. }
+                | UiCommand::ResumeDownload { .. }
+                | UiCommand::CancelDownload { .. }
+                | UiCommand::RetryDownload { .. }
+                | UiCommand::RemoveDownload { .. }
+                | UiCommand::ClearDownloads
+        ),
     }
 }
 
@@ -154,6 +176,24 @@ fn command_allowed_for_rowser_tab(frame_url: &str, cmd: &UiCommand) -> bool {
                 | UiCommand::SetPipSize { .. }
                 | UiCommand::SetSearchEngine { .. }
                 | UiCommand::SuspendInactiveTabs
+                | UiCommand::SetDownloadDir { .. }
+                | UiCommand::ToggleAskBeforeDownload
+                | UiCommand::OpenDownloadsFolder
+                | UiCommand::OpenDownloads
+        ),
+        "rowser://downloads" | "rowser://ui/downloads.html" => matches!(
+            cmd,
+            UiCommand::RequestState
+                | UiCommand::OpenDownloadsFolder
+                | UiCommand::RevealDownload { .. }
+                | UiCommand::OpenDownload { .. }
+                | UiCommand::PauseDownload { .. }
+                | UiCommand::ResumeDownload { .. }
+                | UiCommand::CancelDownload { .. }
+                | UiCommand::RetryDownload { .. }
+                | UiCommand::RemoveDownload { .. }
+                | UiCommand::ClearDownloads
+                | UiCommand::OpenSettings
         ),
         "rowser://github" | "rowser://ui/github.html" => match cmd {
             UiCommand::RequestState | UiCommand::GithubRefresh => true,
@@ -227,6 +267,7 @@ fn match_global_shortcut(ev: &KeyEvent, terminal_limited: bool) -> Option<Shortc
     const VK_B: i32 = 0x42;
     const VK_F: i32 = 0x46;
     const VK_I: i32 = 0x49;
+    const VK_J: i32 = 0x4A;
     const VK_L: i32 = 0x4C;
     const VK_P: i32 = 0x50;
     const VK_R: i32 = 0x52;
@@ -269,6 +310,9 @@ fn match_global_shortcut(ev: &KeyEvent, terminal_limited: bool) -> Option<Shortc
 
     if ctrl && !alt && !shift && key == VK_OEM_COMMA {
         return Some(ShortcutAction::Command(UiCommand::OpenSettings));
+    }
+    if ctrl && !alt && !shift && key == VK_J {
+        return Some(ShortcutAction::Command(UiCommand::OpenDownloads));
     }
     if ctrl && !alt && !shift && key == VK_T {
         return Some(ShortcutAction::NewTab);
@@ -421,7 +465,7 @@ wrap_life_span_handler! {
         }
 
         fn do_close(&self, browser: Option<&mut Browser>) -> ::std::os::raw::c_int {
-            if self.role == ChromeRole::PipBar
+            if matches!(self.role, ChromeRole::PipBar | ChromeRole::DownloadsPopup)
                 && let Some(browser) = browser
                 && BrowserController::handle_browser_do_close(
                     &self.controller,
@@ -519,6 +563,10 @@ wrap_client! {
                 self.controller.clone(),
                 self.tab_id.clone(),
             ))
+        }
+
+        fn download_handler(&self) -> Option<DownloadHandler> {
+            (!self.terminal).then(|| RowserDownloadHandler::new(self.controller.clone()))
         }
 
         fn on_process_message_received(
@@ -852,7 +900,7 @@ wrap_life_span_handler! {
 
             if needs_native_popup(&url, wants_popup_window, js_access_allowed, named_target) {
                 if let Some(client_slot) = client {
-                    *client_slot = Some(PopupBrowserClient::new());
+                    *client_slot = Some(PopupBrowserClient::new(Some(self.controller.clone())));
                 }
                 return 0;
             }
@@ -960,11 +1008,13 @@ wrap_permission_handler! {
     }
 }
 
-/// Context-menu command id for "Inspect" (user ids start at MENU_ID_USER_FIRST).
+/// Context-menu command ids (user ids start at MENU_ID_USER_FIRST).
 const MENU_ID_INSPECT: i32 = sys::cef_menu_id_t::MENU_ID_USER_FIRST as i32 + 1;
+const MENU_ID_DOWNLOAD_LINK: i32 = sys::cef_menu_id_t::MENU_ID_USER_FIRST as i32 + 2;
+const MENU_ID_DOWNLOAD_IMAGE: i32 = sys::cef_menu_id_t::MENU_ID_USER_FIRST as i32 + 3;
 
-// Adds "Inspect" to every web page's right-click menu, opening DevTools (Elements,
-// Console, Network, ...) for the tab that was right-clicked.
+// Adds download actions ("Download Link", "Save Image") and "Inspect" to every web
+// page's right-click menu.
 wrap_context_menu_handler! {
     struct WebTabContextMenuHandler {
         controller: Arc<Mutex<BrowserController>>,
@@ -976,11 +1026,33 @@ wrap_context_menu_handler! {
             &self,
             _browser: Option<&mut Browser>,
             _frame: Option<&mut Frame>,
-            _params: Option<&mut ContextMenuParams>,
+            params: Option<&mut ContextMenuParams>,
             model: Option<&mut MenuModel>,
         ) {
             let Some(model) = model else { return };
-            if model.count() > 0 {
+            let mut added_download = false;
+            if let Some(params) = params {
+                let link_url = CefString::from(&params.link_url()).to_string();
+                let source_url = CefString::from(&params.source_url()).to_string();
+                let has_image = params.has_image_contents() != 0 && !source_url.trim().is_empty();
+                let has_link = is_safe_http_url(&link_url);
+                if (has_link || has_image) && model.count() > 0 {
+                    model.add_separator();
+                }
+                if has_link {
+                    let label = CefString::from("Download Link");
+                    model.add_item(MENU_ID_DOWNLOAD_LINK, Some(&label));
+                    added_download = true;
+                }
+                if has_image {
+                    let label = CefString::from("Save Image");
+                    model.add_item(MENU_ID_DOWNLOAD_IMAGE, Some(&label));
+                    added_download = true;
+                }
+            }
+            if model.count() > 0 && !added_download {
+                model.add_separator();
+            } else if added_download {
                 model.add_separator();
             }
             let label = CefString::from("Inspect");
@@ -995,6 +1067,30 @@ wrap_context_menu_handler! {
             command_id: ::std::os::raw::c_int,
             _event_flags: EventFlags,
         ) -> ::std::os::raw::c_int {
+            if command_id == MENU_ID_DOWNLOAD_LINK {
+                if let (Some(browser), Some(params)) = (browser, params) {
+                    let link_url = CefString::from(&params.link_url()).to_string();
+                    if is_safe_http_url(&link_url)
+                        && let Some(host) = browser.host()
+                    {
+                        let cef_url = CefString::from(link_url.as_str());
+                        host.start_download(Some(&cef_url));
+                    }
+                }
+                return 1;
+            }
+            if command_id == MENU_ID_DOWNLOAD_IMAGE {
+                if let (Some(browser), Some(params)) = (browser, params) {
+                    let source_url = CefString::from(&params.source_url()).to_string();
+                    if !source_url.trim().is_empty()
+                        && let Some(host) = browser.host()
+                    {
+                        let cef_url = CefString::from(source_url.as_str());
+                        host.start_download(Some(&cef_url));
+                    }
+                }
+                return 1;
+            }
             if command_id != MENU_ID_INSPECT {
                 return 0;
             }
@@ -1011,6 +1107,91 @@ wrap_context_menu_handler! {
                 );
             }
             1
+        }
+    }
+}
+
+// Handles all file downloads for Alloy-style web tabs and popups.
+wrap_download_handler! {
+    pub struct RowserDownloadHandler {
+        controller: Arc<Mutex<BrowserController>>,
+    }
+
+    impl DownloadHandler {
+        fn can_download(
+            &self,
+            _browser: Option<&mut Browser>,
+            _url: Option<&CefString>,
+            _request_method: Option<&CefString>,
+        ) -> ::std::os::raw::c_int {
+            1
+        }
+
+        fn on_before_download(
+            &self,
+            _browser: Option<&mut Browser>,
+            download_item: Option<&mut DownloadItem>,
+            suggested_name: Option<&CefString>,
+            callback: Option<&mut BeforeDownloadCallback>,
+        ) -> ::std::os::raw::c_int {
+            let (Some(item), Some(cb)) = (download_item, callback) else {
+                return 0;
+            };
+            let cef_id = item.id();
+            let url = CefString::from(&item.url()).to_string();
+            let original_url = CefString::from(&item.original_url()).to_string();
+            let mime_type = CefString::from(&item.mime_type()).to_string();
+            let total_bytes = item.total_bytes();
+            let suggested = suggested_name
+                .map(|s| s.to_string())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| CefString::from(&item.suggested_file_name()).to_string());
+
+            let (target_path, show_dialog) = BrowserController::on_before_download(
+                &self.controller,
+                cef_id,
+                url,
+                original_url,
+                &suggested,
+                mime_type,
+                total_bytes,
+            );
+            let cef_path = CefString::from(target_path.to_string_lossy().as_ref());
+            cb.cont(Some(&cef_path), if show_dialog { 1 } else { 0 });
+            1
+        }
+
+        fn on_download_updated(
+            &self,
+            _browser: Option<&mut Browser>,
+            download_item: Option<&mut DownloadItem>,
+            callback: Option<&mut DownloadItemCallback>,
+        ) {
+            let Some(item) = download_item else { return };
+            if item.is_valid() == 0 {
+                return;
+            }
+            let update = crate::downloads::DownloadProgressUpdate {
+                cef_id: item.id(),
+                is_in_progress: item.is_in_progress() != 0,
+                is_paused: item.is_paused() != 0,
+                is_complete: item.is_complete() != 0,
+                is_canceled: item.is_canceled() != 0,
+                is_interrupted: item.is_interrupted() != 0,
+                interrupt_reason: item.interrupt_reason(),
+                received_bytes: item.received_bytes(),
+                total_bytes: item.total_bytes(),
+                percent_complete: item.percent_complete(),
+                current_speed: item.current_speed(),
+                full_path: CefString::from(&item.full_path()).to_string(),
+                url: CefString::from(&item.url()).to_string(),
+                mime_type: CefString::from(&item.mime_type()).to_string(),
+            };
+            BrowserController::on_download_updated(
+                &self.controller,
+                update,
+                callback.cloned(),
+            );
         }
     }
 }
@@ -1057,11 +1238,19 @@ wrap_keyboard_handler! {
 // Clean isolated client for real popup windows (Google OAuth / SSO / DevTools)
 // so popup navigations and closes never overwrite the parent tab's state.
 wrap_client! {
-    pub struct PopupBrowserClient;
+    pub struct PopupBrowserClient {
+        controller: Option<Arc<Mutex<BrowserController>>>,
+    }
 
     impl Client {
         fn keyboard_handler(&self) -> Option<KeyboardHandler> {
             Some(PopupKeyboardHandler::new())
+        }
+
+        fn download_handler(&self) -> Option<DownloadHandler> {
+            self.controller
+                .as_ref()
+                .map(|ctrl| RowserDownloadHandler::new(ctrl.clone()))
         }
     }
 }
@@ -1309,6 +1498,11 @@ mod shortcut_tests {
             match_global_shortcut(&key_event(0x57, p), false),
             Some(ShortcutAction::CloseActiveTab)
         );
+        assert_eq!(
+            match_global_shortcut(&key_event(0x4A, p), false),
+            Some(ShortcutAction::Command(UiCommand::OpenDownloads))
+        );
+        assert_eq!(match_global_shortcut(&key_event(0x4A, p), true), None);
         assert_eq!(match_global_shortcut(&key_event(0x57, p), true), None);
         assert_eq!(match_global_shortcut(&key_event(0x52, p), true), None);
         assert_eq!(match_global_shortcut(&key_event(0x4C, p), true), None);
@@ -1399,6 +1593,30 @@ mod shortcut_tests {
             &UiCommand::CreateTerminal {
                 folder_id: None,
                 agent: None,
+            }
+        ));
+        assert!(command_allowed_for_chrome(
+            ChromeRole::DownloadsPopup,
+            super::super::controller::DOWNLOADS_POPUP_URL,
+            &UiCommand::RevealDownload { id: "dl_1".into() }
+        ));
+        assert!(!command_allowed_for_chrome(
+            ChromeRole::DownloadsPopup,
+            super::super::controller::DOWNLOADS_POPUP_URL,
+            &UiCommand::ToggleAgentAutoApprove
+        ));
+        assert!(command_allowed_for_rowser_tab(
+            "rowser://downloads",
+            &UiCommand::RevealDownload { id: "dl_1".into() }
+        ));
+        assert!(!command_allowed_for_rowser_tab(
+            "rowser://newtab",
+            &UiCommand::RevealDownload { id: "dl_1".into() }
+        ));
+        assert!(command_allowed_for_rowser_tab(
+            "rowser://settings",
+            &UiCommand::SetDownloadDir {
+                path: "~/Downloads".into(),
             }
         ));
 

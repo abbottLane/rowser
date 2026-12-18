@@ -7,10 +7,10 @@ use uuid::Uuid;
 
 use super::{
     DEFAULT_FOLDER_COLOR, DEFAULT_PIP_CORNER, DEFAULT_PIP_SIZE, DEFAULT_SEARCH_ENGINE_TEMPLATE,
-    DEFAULT_SIDEBAR_WIDTH, DEFAULT_SKIN, Folder, GITHUB_TAB_ID, GITHUB_URL, MAX_SIDEBAR_WIDTH,
-    MIN_SIDEBAR_WIDTH, NEWTAB_URL, PipState, SCHEMA_VERSION, SETTINGS_URL, SUPPORTED_PIP_CORNERS,
-    SUPPORTED_PIP_SIZES, SUPPORTED_SKINS, Tab, TabRuntimeInfo, WorkspaceLayout, WorkspaceSnapshot,
-    WorkspaceState,
+    DEFAULT_SIDEBAR_WIDTH, DEFAULT_SKIN, DOWNLOADS_URL, Folder, GITHUB_TAB_ID, GITHUB_URL,
+    MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, NEWTAB_URL, PipState, SCHEMA_VERSION, SETTINGS_URL,
+    SUPPORTED_PIP_CORNERS, SUPPORTED_PIP_SIZES, SUPPORTED_SKINS, Tab, TabRuntimeInfo,
+    WorkspaceLayout, WorkspaceSnapshot, WorkspaceState,
 };
 
 /// Maximum number of recently closed tabs retained for reopen (`Ctrl+Shift+T`).
@@ -1086,6 +1086,23 @@ impl WorkspaceStore {
         true
     }
 
+    /// Sets or clears the custom Downloads directory override (blank restores the OS default).
+    pub fn set_download_dir(&mut self, path: String) -> bool {
+        let trimmed = path.trim();
+        let next = (!trimmed.is_empty()).then(|| trimmed.to_string());
+        if self.state.download_dir == next {
+            return false;
+        }
+        self.state.download_dir = next;
+        true
+    }
+
+    /// Toggles whether CEF prompts with a native Save As dialog before starting downloads.
+    pub fn toggle_ask_before_download(&mut self) -> bool {
+        self.state.ask_before_download = !self.state.ask_before_download;
+        self.state.ask_before_download
+    }
+
     /// Finds the first tab whose URL starts with `prefix` (used e.g. to focus an open `rowser://settings` tab).
     pub fn find_tab_by_url_prefix(&self, prefix: &str) -> Option<String> {
         self.state
@@ -1119,6 +1136,7 @@ impl WorkspaceStore {
             permission_prompt: None,
             github: crate::github::GithubSummary::default(),
             active_zoom_percent: 100,
+            downloads: crate::downloads::DownloadsSummary::default(),
         }
     }
 
@@ -1547,6 +1565,9 @@ fn default_title_for_url(url: &str) -> String {
     }
     if trimmed.eq_ignore_ascii_case(SETTINGS_URL) {
         return "Settings".to_string();
+    }
+    if trimmed.eq_ignore_ascii_case(DOWNLOADS_URL) {
+        return "Downloads".to_string();
     }
     if trimmed.eq_ignore_ascii_case(GITHUB_URL) {
         return "GitHub PRs".to_string();

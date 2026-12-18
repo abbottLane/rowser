@@ -256,7 +256,9 @@
 [data-skin="frosted-glass"] .folder-pill,
 [data-skin="frosted-glass"] .search-wrap,
 [data-skin="frosted-glass"] .tab-row,
-[data-skin="frosted-glass"] .folder-row {
+[data-skin="frosted-glass"] .folder-row,
+[data-skin="frosted-glass"] .dl-item,
+[data-skin="frosted-glass"] .dl-card {
   border-radius: 12px;
 }
 

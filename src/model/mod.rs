@@ -17,6 +17,8 @@ pub const NEWTAB_URL: &str = "rowser://newtab";
 pub const TERMINAL_URL: &str = "rowser://terminal/";
 /// Internal URL for the Rowser Settings deck.
 pub const SETTINGS_URL: &str = "rowser://settings";
+/// Internal URL for the Rowser Downloads manager.
+pub const DOWNLOADS_URL: &str = "rowser://downloads";
 /// Internal URL for the permanent GitHub Pull Requests deck.
 pub const GITHUB_URL: &str = "rowser://github";
 /// Stable tab ID for the permanent built-in GitHub PRs tab.
@@ -189,6 +191,12 @@ pub struct WorkspaceState {
     /// Named, restorable folder + web-tab layouts saved by the user or an agent.
     #[serde(default)]
     pub layouts: Vec<WorkspaceLayout>,
+    /// Optional custom download directory override (`None` = OS default Downloads folder).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_dir: Option<String>,
+    /// Show the native Save As dialog before downloading instead of saving straight to Downloads.
+    #[serde(default)]
+    pub ask_before_download: bool,
 }
 
 impl Default for WorkspaceState {
@@ -207,6 +215,8 @@ impl Default for WorkspaceState {
             pip_size: DEFAULT_PIP_SIZE.to_string(),
             agent_auto_approve: false,
             layouts: Vec::new(),
+            download_dir: None,
+            ask_before_download: false,
         }
     }
 }
@@ -287,6 +297,9 @@ pub struct WorkspaceSnapshot {
     /// Current zoom percentage of the active tab (`100` = default zoom).
     #[serde(default = "default_zoom_percent")]
     pub active_zoom_percent: u32,
+    /// Live & recent file downloads summary for toolbar progress, flyout, and `rowser://downloads`.
+    #[serde(default)]
+    pub downloads: crate::downloads::DownloadsSummary,
 }
 
 /// Commands dispatched from the chrome UI webview to the Rust browser controller.
@@ -433,4 +446,35 @@ pub enum UiCommand {
     SetSearchEngine {
         template: String,
     },
+    ToggleDownloadsPopup,
+    CloseDownloadsPopup,
+    OpenDownloads,
+    OpenDownloadsFolder,
+    RevealDownload {
+        id: String,
+    },
+    OpenDownload {
+        id: String,
+    },
+    PauseDownload {
+        id: String,
+    },
+    ResumeDownload {
+        id: String,
+    },
+    CancelDownload {
+        id: String,
+    },
+    RetryDownload {
+        id: String,
+    },
+    RemoveDownload {
+        id: String,
+    },
+    ClearDownloads,
+    SetDownloadDir {
+        #[serde(default)]
+        path: String,
+    },
+    ToggleAskBeforeDownload,
 }

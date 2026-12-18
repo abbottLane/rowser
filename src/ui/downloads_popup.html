@@ -1,0 +1,702 @@
+<!DOCTYPE html>
+<html lang="en" data-skin="neon-deck">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Downloads — Rowser</title>
+  <link rel="stylesheet" href="rowser://ui/skin.css" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100%;
+      height: 100vh;
+      overflow: hidden;
+      background: var(--chassis-bg);
+      color: var(--text-primary);
+      font-family: var(--font-ui);
+      font-size: 12.5px;
+      line-height: 1.35;
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+    }
+
+    .flyout {
+      width: 100%;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      background: var(--chassis-panel);
+      border: 1px solid var(--border-strong);
+      box-shadow:
+        inset 0 1px 0 var(--bevel-light),
+        inset 0 0 24px rgba(var(--neon-primary-rgb), 0.05);
+      overflow: hidden;
+    }
+
+    .flyout-head {
+      flex-shrink: 0;
+      height: 40px;
+      padding: 0 10px 0 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: var(--chassis-plate);
+      border-bottom: 1px solid var(--border-subtle);
+      box-shadow: 0 1px 0 var(--bevel-light);
+    }
+
+    .head-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .head-title {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 800;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--neon-primary);
+      text-shadow: var(--lcd-glow);
+    }
+
+    .head-pill {
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      padding: 1px 6px;
+      border-radius: 3px;
+      background: rgba(var(--neon-primary-rgb), 0.12);
+      border: 1px solid rgba(var(--neon-primary-rgb), 0.34);
+      color: var(--neon-primary);
+    }
+
+    .head-pill.idle {
+      background: rgba(255, 255, 255, 0.05);
+      border-color: var(--border-subtle);
+      color: var(--text-muted);
+    }
+
+    .head-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .icon-btn {
+      width: 24px;
+      height: 24px;
+      border-radius: 3px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+      flex-shrink: 0;
+    }
+
+    .icon-btn svg {
+      width: 13px;
+      height: 13px;
+      display: block;
+    }
+
+    .list {
+      flex: 1;
+      overflow-y: auto;
+      overflow-x: hidden;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .list::-webkit-scrollbar { width: 5px; }
+    .list::-webkit-scrollbar-track { background: transparent; }
+    .list::-webkit-scrollbar-thumb {
+      background: rgba(var(--neon-primary-rgb), 0.24);
+      border-radius: 99px;
+    }
+
+    .dl-item {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px 9px;
+      border-radius: 5px;
+      border: 1px solid var(--border-subtle);
+      background: var(--chassis-inset-2);
+      transition: border-color var(--ease-cyber), background var(--ease-cyber);
+    }
+
+    .dl-item:hover {
+      border-color: var(--border-strong);
+      background: var(--row-hover);
+    }
+
+    .dl-item.active {
+      border-color: rgba(var(--neon-primary-rgb), 0.42);
+    }
+
+    .dl-item.complete {
+      border-color: rgba(var(--neon-ok-rgb), 0.24);
+    }
+
+    .dl-item.failed {
+      border-color: rgba(var(--neon-secondary-rgb), 0.32);
+    }
+
+    .dl-top {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .file-badge {
+      width: 30px;
+      height: 30px;
+      border-radius: 4px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--font-mono);
+      font-size: 8.5px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      background: rgba(var(--neon-primary-rgb), 0.12);
+      border: 1px solid rgba(var(--neon-primary-rgb), 0.30);
+      color: var(--neon-primary);
+    }
+
+    .dl-item.complete .file-badge {
+      background: rgba(var(--neon-ok-rgb), 0.12);
+      border-color: rgba(var(--neon-ok-rgb), 0.34);
+      color: var(--neon-ok);
+    }
+
+    .dl-item.failed .file-badge {
+      background: rgba(var(--neon-secondary-rgb), 0.12);
+      border-color: rgba(var(--neon-secondary-rgb), 0.34);
+      color: var(--neon-secondary);
+    }
+
+    .dl-info {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .dl-name {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .dl-name.clickable {
+      cursor: pointer;
+    }
+
+    .dl-name.clickable:hover {
+      color: var(--neon-primary);
+      text-decoration: underline;
+    }
+
+    .dl-name.missing {
+      color: var(--text-muted);
+      text-decoration: line-through;
+    }
+
+    .dl-meta {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .dl-meta.ok { color: var(--neon-ok); }
+    .dl-meta.err { color: var(--neon-secondary); }
+    .dl-meta.paused { color: var(--neon-warn); }
+
+    .dl-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .act-btn {
+      height: 24px;
+      padding: 0 7px;
+      border-radius: 3px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .act-btn.icon-only {
+      width: 24px;
+      padding: 0;
+    }
+
+    .act-btn.primary {
+      color: var(--neon-primary);
+      border-color: rgba(var(--neon-primary-rgb), 0.45);
+    }
+
+    .act-btn.primary:hover {
+      border-color: var(--neon-primary);
+      box-shadow: 0 0 8px rgba(var(--neon-primary-rgb), 0.28);
+    }
+
+    .act-btn.danger:hover {
+      color: var(--neon-secondary);
+      border-color: rgba(var(--neon-secondary-rgb), 0.55);
+    }
+
+    .act-btn svg {
+      width: 12px;
+      height: 12px;
+      display: block;
+    }
+
+    .progress-track {
+      position: relative;
+      height: 4px;
+      border-radius: 99px;
+      background: rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      border-radius: 99px;
+      background: linear-gradient(90deg, var(--neon-secondary), var(--neon-primary));
+      box-shadow: 0 0 8px rgba(var(--neon-primary-rgb), 0.65);
+      transition: width 140ms linear;
+    }
+
+    .progress-fill.paused {
+      background: var(--neon-warn);
+      box-shadow: none;
+    }
+
+    .progress-fill.indeterminate {
+      position: absolute;
+      width: 38%;
+      animation: dl-slide 1.1s ease-in-out infinite;
+    }
+
+    @keyframes dl-slide {
+      0% { transform: translateX(-110%); }
+      100% { transform: translateX(300%); }
+    }
+
+    .empty-state {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      gap: 8px;
+      padding: 18px 14px;
+      color: var(--text-muted);
+    }
+
+    .empty-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(var(--neon-primary-rgb), 0.08);
+      border: 1px solid var(--border-subtle);
+      color: var(--neon-primary);
+    }
+
+    .empty-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-secondary);
+    }
+
+    .empty-dir {
+      max-width: 100%;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .flyout-foot {
+      flex-shrink: 0;
+      height: 38px;
+      padding: 0 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: var(--chassis-plate);
+      border-top: 1px solid var(--border-subtle);
+    }
+
+    .foot-btn {
+      height: 24px;
+      padding: 0 9px;
+      border-radius: 3px;
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+    }
+
+    .foot-btn:disabled {
+      opacity: 0.35;
+      cursor: default;
+    }
+  </style>
+</head>
+<body>
+  <div class="flyout">
+    <header class="flyout-head">
+      <div class="head-left">
+        <span class="head-title">DOWNLOADS</span>
+        <span class="head-pill idle" id="head-pill">0</span>
+      </div>
+      <div class="head-actions">
+        <button type="button" class="icon-btn cyber-btn" id="btn-open-folder" title="Open Downloads Folder" aria-label="Open Downloads Folder">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M1.8 4.2A1.4 1.4 0 0 1 3.2 2.8h2.6a1 1 0 0 1 .78.38l.84 1.04a1 1 0 0 0 .78.38h4.6a1.4 1.4 0 0 1 1.4 1.4v5.8a1.4 1.4 0 0 1-1.4 1.4H3.2a1.4 1.4 0 0 1-1.4-1.4V4.2z"/>
+          </svg>
+        </button>
+        <button type="button" class="icon-btn cyber-btn" id="btn-close" title="Close (Esc)" aria-label="Close">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+            <path d="M4 4l8 8M12 4l-8 8"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="list" id="dl-list"></main>
+
+    <footer class="flyout-foot">
+      <button type="button" class="foot-btn cyber-btn" id="btn-all">All Downloads</button>
+      <button type="button" class="foot-btn cyber-btn" id="btn-clear" disabled>Clear Finished</button>
+    </footer>
+  </div>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const pending = [];
+      let synced = false;
+      let retryTimer = null;
+      let state = {
+        skin: "neon-deck",
+        downloads: {
+          items: [],
+          active_count: 0,
+          overall_percent: -1,
+          download_dir: "",
+          reveal_label: "Open in Finder"
+        }
+      };
+
+      const elHeadPill = document.getElementById("head-pill");
+      const elList = document.getElementById("dl-list");
+      const elBtnOpenFolder = document.getElementById("btn-open-folder");
+      const elBtnClose = document.getElementById("btn-close");
+      const elBtnAll = document.getElementById("btn-all");
+      const elBtnClear = document.getElementById("btn-clear");
+
+      function sendCmd(cmd) {
+        if (typeof window.__rowserSend === "function") {
+          while (pending.length) {
+            try { window.__rowserSend(JSON.stringify(pending.shift())); } catch (_) {}
+          }
+          try { window.__rowserSend(JSON.stringify(cmd)); return; } catch (_) {}
+        }
+        pending.push(cmd);
+      }
+
+      function esc(s) {
+        return String(s || "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function formatBytes(n) {
+        if (typeof n !== "number" || !Number.isFinite(n) || n < 0) return "";
+        if (n < 1024) return n + " B";
+        const units = ["KB", "MB", "GB", "TB"];
+        let v = n / 1024;
+        let idx = 0;
+        while (v >= 1024 && idx < units.length - 1) {
+          v /= 1024;
+          idx += 1;
+        }
+        return (v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2)) + " " + units[idx];
+      }
+
+      function formatAge(ts) {
+        if (!ts) return "";
+        const diff = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+        if (diff < 60) return "just now";
+        if (diff < 3600) return Math.floor(diff / 60) + "m ago";
+        if (diff < 86400) return Math.floor(diff / 3600) + "h ago";
+        return Math.floor(diff / 86400) + "d ago";
+      }
+
+      function fileBadge(name) {
+        const lower = (name || "").toLowerCase();
+        const dot = lower.lastIndexOf(".");
+        if (dot <= 0 || dot === lower.length - 1) return "FILE";
+        const ext = lower.slice(dot + 1);
+        if (ext.length <= 4) return ext.toUpperCase();
+        return ext.slice(0, 4).toUpperCase();
+      }
+
+      function renderItem(d, revealLabel) {
+        const isActive = d.state === "in_progress";
+        const isPaused = d.state === "paused";
+        const isComplete = d.state === "complete";
+        const isFailed = d.state === "canceled" || d.state === "interrupted";
+
+        const cls = isActive || isPaused ? "active" : isComplete ? "complete" : "failed";
+        const badge = fileBadge(d.filename);
+        const canOpen = isComplete && d.exists;
+        const nameCls = canOpen ? "dl-name clickable" : (isComplete && !d.exists ? "dl-name missing" : "dl-name");
+
+        let meta = "";
+        let metaCls = "dl-meta";
+        if (isActive) {
+          const rec = formatBytes(d.received_bytes);
+          const tot = d.total_bytes > 0 ? " / " + formatBytes(d.total_bytes) : "";
+          const spd = d.current_speed > 0 ? " · " + formatBytes(d.current_speed) + "/s" : "";
+          const pct = d.percent_complete >= 0 ? " · " + d.percent_complete + "%" : "";
+          meta = (rec || "Starting…") + tot + spd + pct;
+        } else if (isPaused) {
+          metaCls += " paused";
+          const rec = formatBytes(d.received_bytes);
+          const tot = d.total_bytes > 0 ? " / " + formatBytes(d.total_bytes) : "";
+          meta = "Paused" + (rec ? " · " + rec + tot : "");
+        } else if (isComplete) {
+          if (d.exists) {
+            metaCls += " ok";
+            const sz = formatBytes(d.total_bytes > 0 ? d.total_bytes : d.received_bytes);
+            const age = formatAge(d.completed_at || d.started_at);
+            meta = [sz, "Done", age].filter(Boolean).join(" · ");
+          } else {
+            meta = "Moved or deleted";
+          }
+        } else if (d.state === "canceled") {
+          metaCls += " err";
+          meta = "Canceled";
+        } else {
+          metaCls += " err";
+          meta = d.interrupt_reason || "Download failed";
+        }
+
+        let actions = "";
+        if (isActive) {
+          actions =
+            '<button type="button" class="act-btn icon-only cyber-btn" data-act="pause" data-id="' + esc(d.id) + '" title="Pause">' +
+              '<svg viewBox="0 0 16 16" fill="currentColor"><rect x="3.5" y="3" width="3" height="10" rx="0.8"/><rect x="9.5" y="3" width="3" height="10" rx="0.8"/></svg>' +
+            '</button>' +
+            '<button type="button" class="act-btn icon-only cyber-btn danger" data-act="cancel" data-id="' + esc(d.id) + '" title="Cancel">' +
+              '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>' +
+            '</button>';
+        } else if (isPaused) {
+          actions =
+            '<button type="button" class="act-btn icon-only cyber-btn primary" data-act="resume" data-id="' + esc(d.id) + '" title="Resume">' +
+              '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M4.5 3.2L12.5 8l-8 4.8V3.2z"/></svg>' +
+            '</button>' +
+            '<button type="button" class="act-btn icon-only cyber-btn danger" data-act="cancel" data-id="' + esc(d.id) + '" title="Cancel">' +
+              '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>' +
+            '</button>';
+        } else if (isComplete) {
+          actions =
+            (d.exists
+              ? '<button type="button" class="act-btn cyber-btn primary" data-act="reveal" data-id="' + esc(d.id) + '" title="' + esc(revealLabel) + '">' +
+                  '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">' +
+                    '<path d="M1.8 4.2A1.4 1.4 0 0 1 3.2 2.8h2.6a1 1 0 0 1 .78.38l.84 1.04a1 1 0 0 0 .78.38h4.6a1.4 1.4 0 0 1 1.4 1.4v5.8a1.4 1.4 0 0 1-1.4 1.4H3.2a1.4 1.4 0 0 1-1.4-1.4V4.2z"/>' +
+                  '</svg>' +
+                  '<span>' + esc(revealLabel) + '</span>' +
+                '</button>'
+              : '') +
+            '<button type="button" class="act-btn icon-only cyber-btn" data-act="remove" data-id="' + esc(d.id) + '" title="Remove from list">' +
+              '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>' +
+            '</button>';
+        } else {
+          const canRetry = /^https?:\/\//i.test(d.original_url || d.url || "");
+          actions =
+            (canRetry
+              ? '<button type="button" class="act-btn cyber-btn primary" data-act="retry" data-id="' + esc(d.id) + '" title="Retry download">Retry</button>'
+              : '') +
+            '<button type="button" class="act-btn icon-only cyber-btn" data-act="remove" data-id="' + esc(d.id) + '" title="Remove from list">' +
+              '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>' +
+            '</button>';
+        }
+
+        let bar = "";
+        if (isActive || isPaused) {
+          const indet = d.percent_complete < 0 && !isPaused;
+          const pct = Math.max(0, Math.min(100, d.percent_complete >= 0 ? d.percent_complete : 0));
+          bar =
+            '<div class="progress-track">' +
+              '<div class="progress-fill' + (indet ? " indeterminate" : "") + (isPaused ? " paused" : "") + '"' +
+                (indet ? "" : ' style="width:' + pct + '%"') + '></div>' +
+            '</div>';
+        }
+
+        return (
+          '<div class="dl-item ' + cls + '">' +
+            '<div class="dl-top">' +
+              '<div class="file-badge">' + esc(badge) + '</div>' +
+              '<div class="dl-info">' +
+                '<div class="' + nameCls + '" title="' + esc(d.full_path || d.filename) + '"' +
+                  (canOpen ? ' data-act="open" data-id="' + esc(d.id) + '"' : '') + '>' +
+                  esc(d.filename) +
+                '</div>' +
+                '<div class="' + metaCls + '">' + esc(meta) + '</div>' +
+              '</div>' +
+              '<div class="dl-actions">' + actions + '</div>' +
+            '</div>' +
+            bar +
+          '</div>'
+        );
+      }
+
+      function render() {
+        document.documentElement.setAttribute("data-skin", state.skin || "neon-deck");
+        const dl = state.downloads || {};
+        const items = Array.isArray(dl.items) ? dl.items : [];
+        const activeCount = typeof dl.active_count === "number" ? dl.active_count : 0;
+        const revealLabel = dl.reveal_label || "Open in Finder";
+
+        if (activeCount > 0) {
+          elHeadPill.textContent = activeCount + " ACTIVE";
+          elHeadPill.className = "head-pill";
+        } else {
+          elHeadPill.textContent = items.length + (items.length === 1 ? " FILE" : " FILES");
+          elHeadPill.className = "head-pill idle";
+        }
+
+        const hasFinished = items.some((d) => d.state !== "in_progress" && d.state !== "paused");
+        elBtnClear.disabled = !hasFinished;
+
+        if (items.length === 0) {
+          elList.innerHTML =
+            '<div class="empty-state">' +
+              '<div class="empty-icon">' +
+                '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">' +
+                  '<path d="M8 2.5v7.8M4.8 7.6L8 10.8l3.2-3.2"/>' +
+                  '<path d="M2.5 13h11"/>' +
+                '</svg>' +
+              '</div>' +
+              '<div class="empty-title">No downloads yet</div>' +
+              '<div class="empty-dir" title="' + esc(dl.download_dir) + '">Saving to ' + esc(dl.download_dir || "Downloads") + '</div>' +
+            '</div>';
+          return;
+        }
+
+        const recent = items.slice(0, 12);
+        elList.innerHTML = recent.map((d) => renderItem(d, revealLabel)).join("");
+      }
+
+      elList.addEventListener("click", (e) => {
+        const el = e.target.closest("[data-act]");
+        if (!el) return;
+        const act = el.getAttribute("data-act");
+        const id = el.getAttribute("data-id");
+        if (!id) return;
+        if (act === "reveal") sendCmd({ type: "reveal_download", id });
+        else if (act === "open") sendCmd({ type: "open_download", id });
+        else if (act === "pause") sendCmd({ type: "pause_download", id });
+        else if (act === "resume") sendCmd({ type: "resume_download", id });
+        else if (act === "cancel") sendCmd({ type: "cancel_download", id });
+        else if (act === "retry") sendCmd({ type: "retry_download", id });
+        else if (act === "remove") sendCmd({ type: "remove_download", id });
+      });
+
+      elBtnOpenFolder.addEventListener("click", () => sendCmd({ type: "open_downloads_folder" }));
+      elBtnClose.addEventListener("click", () => sendCmd({ type: "close_downloads_popup" }));
+      elBtnAll.addEventListener("click", () => sendCmd({ type: "open_downloads" }));
+      elBtnClear.addEventListener("click", () => {
+        if (!elBtnClear.disabled) sendCmd({ type: "clear_downloads" });
+      });
+
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          sendCmd({ type: "close_downloads_popup" });
+        }
+      });
+
+      window.__rowserSync = (snapshot) => {
+        if (!snapshot || typeof snapshot !== "object") return;
+        synced = true;
+        if (retryTimer) { clearInterval(retryTimer); retryTimer = null; }
+        state = {
+          skin: snapshot.skin || "neon-deck",
+          downloads: snapshot.downloads || state.downloads
+        };
+        render();
+      };
+
+      function bootstrap() {
+        render();
+        let tries = 0;
+        const req = () => {
+          if (synced || tries > 20) {
+            if (retryTimer) { clearInterval(retryTimer); retryTimer = null; }
+            return;
+          }
+          tries += 1;
+          sendCmd({ type: "request_state" });
+        };
+        req();
+        retryTimer = setInterval(req, 120);
+      }
+
+      if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", bootstrap);
+      else bootstrap();
+    })();
+  </script>
+</body>
+</html>

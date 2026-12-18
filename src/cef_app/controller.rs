@@ -13,20 +13,26 @@ use super::pip::{
     PIP_BAR_URL, PipBarViewDelegate, clamp_pip_position, pip_clamped_size, pip_corner_position,
 };
 use super::window::{
-    CHROME_BG_COLOR, EmptyPanelDelegate, PipPopoutWindowDelegate, TabBrowserViewDelegate,
-    open_alloy_popup_url,
+    CHROME_BG_COLOR, DownloadsPopupViewDelegate, EmptyPanelDelegate, PipPopoutWindowDelegate,
+    TOOLBAR_HEIGHT, TabBrowserViewDelegate, open_alloy_popup_url,
 };
 use crate::audio::AudioVisualizerEngine;
+use crate::downloads::{
+    DownloadManager, DownloadProgressUpdate, DownloadStatus, open_downloaded_file,
+    open_downloads_folder, reveal_in_file_manager,
+};
 use crate::wake_lock::DisplayWakeLock;
 use crate::github::GithubPoller;
 use crate::model::persistence::{AsyncPersistenceWorker, WorkspacePersistence};
 use crate::model::store::{WorkspaceStore, normalize_url_input};
 use crate::model::{
-    GITHUB_TAB_ID, GITHUB_URL, NEWTAB_URL, PipState, SETTINGS_URL, TabRuntimeInfo, UiCommand,
+    DOWNLOADS_URL, GITHUB_TAB_ID, GITHUB_URL, NEWTAB_URL, PipState, SETTINGS_URL, TabRuntimeInfo,
+    UiCommand,
 };
 
 pub const SIDEBAR_URL: &str = "rowser://ui/sidebar.html";
 pub const TOOLBAR_URL: &str = "rowser://ui/toolbar.html";
+pub const DOWNLOADS_POPUP_URL: &str = "rowser://ui/downloads_popup.html";
 
 /// Subtle neon-slate frame border around the floating Window-in-Window Mini Deck.
 const PIP_FRAME_COLOR: u32 = 0xFF00_B8CC;
@@ -122,6 +128,15 @@ struct PipOverlay {
     drag_origin: Option<Point>,
 }
 
+struct DownloadsPopupOverlay {
+    container_panel: Panel,
+    #[allow(dead_code)]
+    browser_view: BrowserView,
+    browser: Option<Browser>,
+    overlay: OverlayController,
+    visible: bool,
+}
+
 fn is_safe_web_url(url: &str) -> bool {
     let trimmed = url.trim();
     if trimmed.contains('\\') || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
@@ -192,6 +207,12 @@ pub struct BrowserController {
     pip_wake_lock: DisplayWakeLock,
     /// When the PiP tab was last asked whether its video is playing (`None` = probe now).
     last_pip_wake_probe: Option<std::time::Instant>,
+    /// File downloads state, history, and live CEF control callbacks.
+    downloads: DownloadManager,
+    /// Floating downloads flyout anchored under the top-right toolbar button.
+    downloads_popup: Option<DownloadsPopupOverlay>,
+    /// Throttles high-frequency progress UI syncs during fast downloads.
+    last_download_sync: Option<std::time::Instant>,
 }
 
 impl BrowserController {
@@ -208,6 +229,7 @@ impl BrowserController {
         let data_dir = persistence.data_dir().to_path_buf();
         let persist_worker = AsyncPersistenceWorker::spawn(persistence);
         let terminals = terminals::Terminals::new(data_dir.join("terminal-links"));
+        let downloads = DownloadManager::load(data_dir);
 
         Arc::new(Mutex::new(Self {
             store,
@@ -243,6 +265,9 @@ impl BrowserController {
             media_permissions: MediaPermissions::default(),
             pip_wake_lock: DisplayWakeLock::default(),
             last_pip_wake_probe: None,
+            downloads,
+            downloads_popup: None,
+            last_download_sync: None,
         }))
     }
 
@@ -340,6 +365,12 @@ impl BrowserController {
             .and_then(|b| b.host())
             .map(|h| zoom_level_to_percent(h.zoom_level()))
             .unwrap_or(100);
+        let dl_popup_open = self.downloads_popup.as_ref().is_some_and(|p| p.visible);
+        snap.downloads = self.downloads.summary(
+            dl_popup_open,
+            self.store.state.download_dir.as_deref(),
+            self.store.state.ask_before_download,
+        );
         serde_json::to_string(&snap).unwrap_or_else(|_| "{}".to_string())
     }
 
@@ -361,6 +392,12 @@ impl BrowserController {
         }
         if let Some(pip) = &self.pip
             && let Some(b) = &pip.bar_browser
+        {
+            targets.push(b.clone());
+        }
+        if let Some(dl_popup) = &self.downloads_popup
+            && dl_popup.visible
+            && let Some(b) = &dl_popup.browser
         {
             targets.push(b.clone());
         }
@@ -456,6 +493,8 @@ impl BrowserController {
             let latest = ctrl.store.state.clone();
             ctrl.persist_worker.flush_blocking(&latest);
             ctrl.pip = None;
+            ctrl.downloads.cancel_all_active();
+            ctrl.downloads_popup = None;
             ctrl.pip_wake_lock.release();
             ctrl.window = None;
             ctrl.sidebar_view = None;
@@ -478,13 +517,15 @@ impl BrowserController {
 
     pub fn on_window_bounds_changed(this: &Arc<Mutex<Self>>) {
         Self::refresh_pip_insets_on_ui(this);
+        Self::reposition_downloads_popup_on_ui(this);
     }
 
     pub fn handle_window_close_request(this: &Arc<Mutex<Self>>) -> i32 {
-        let (browsers_to_close, overlay_to_destroy, popout_to_close, popout_allow_close) = {
+        let (browsers_to_close, overlays_to_destroy, popout_to_close, popout_allow_close) = {
             let mut ctrl = this.lock().expect("controller lock poisoned");
             let latest = ctrl.store.state.clone();
             ctrl.persist_worker.flush_blocking(&latest);
+            ctrl.downloads.cancel_all_active();
 
             if ctrl.open_browser_ids.is_empty() {
                 return 1;
@@ -499,7 +540,8 @@ impl BrowserController {
                 return 1;
             }
             ctrl.is_closing = true;
-            let mut list = Vec::with_capacity(ctrl.live_tabs.len() + 3);
+            let mut list = Vec::with_capacity(ctrl.live_tabs.len() + 4);
+            let mut immediate_overlays = Vec::new();
             for lt in ctrl.live_tabs.values() {
                 if let Some(b) = &lt.browser {
                     list.push(b.clone());
@@ -507,7 +549,7 @@ impl BrowserController {
             }
             let mut popout = None;
             let mut popout_allow_close = None;
-            let overlay = if let Some(pip) = ctrl.pip.take() {
+            if let Some(pip) = ctrl.pip.take() {
                 popout = pip.popout_window;
                 popout_allow_close = pip.popout_allow_close;
                 if let Some(b) = pip.bar_browser {
@@ -516,20 +558,26 @@ impl BrowserController {
                     if let Some(ov) = pip.overlay {
                         ctrl.closing_overlays.insert(bar_id, ov);
                     }
-                    None
-                } else {
-                    pip.overlay
+                } else if let Some(ov) = pip.overlay {
+                    immediate_overlays.push(ov);
                 }
-            } else {
-                None
-            };
+            }
+            if let Some(dl_popup) = ctrl.downloads_popup.take() {
+                if let Some(b) = dl_popup.browser {
+                    let dl_id = b.identifier();
+                    list.push(b);
+                    ctrl.closing_overlays.insert(dl_id, dl_popup.overlay);
+                } else {
+                    immediate_overlays.push(dl_popup.overlay);
+                }
+            }
             if let Some(b) = &ctrl.sidebar_browser {
                 list.push(b.clone());
             }
             if let Some(b) = &ctrl.toolbar_browser {
                 list.push(b.clone());
             }
-            (list, overlay, popout, popout_allow_close)
+            (list, immediate_overlays, popout, popout_allow_close)
         };
 
         if let Some(allow) = popout_allow_close {
@@ -538,7 +586,7 @@ impl BrowserController {
         if let Some(pop) = popout_to_close {
             pop.close();
         }
-        if let Some(overlay) = overlay_to_destroy {
+        for overlay in overlays_to_destroy {
             overlay.destroy();
         }
         for browser in browsers_to_close {
@@ -573,6 +621,14 @@ impl BrowserController {
                         pip.bar_browser = Some(browser.clone());
                     }
                     false
+                }
+                ChromeRole::DownloadsPopup => {
+                    if let Some(popup) = &mut ctrl.downloads_popup {
+                        popup.browser = Some(browser.clone());
+                        !popup.visible
+                    } else {
+                        true
+                    }
                 }
             }
         };
@@ -708,6 +764,14 @@ impl BrowserController {
                     .is_some_and(|b| b.identifier() == browser_id)
             {
                 pip.bar_browser = None;
+            }
+            if let Some(popup) = &mut ctrl.downloads_popup
+                && popup
+                    .browser
+                    .as_ref()
+                    .is_some_and(|b| b.identifier() == browser_id)
+            {
+                popup.browser = None;
             }
             for live in ctrl.live_tabs.values_mut() {
                 if live
@@ -1177,6 +1241,13 @@ impl BrowserController {
                             t.id == GITHUB_TAB_ID || t.url.starts_with(GITHUB_URL)
                         });
                     if ok {
+                        if ctrl
+                            .store
+                            .tab(&tab_id)
+                            .is_some_and(|t| t.url.starts_with(DOWNLOADS_URL))
+                        {
+                            ctrl.downloads.mark_seen();
+                        }
                         ctrl.schedule_persist_locked();
                     }
                     (ok, is_gh, ctrl.github.clone())
@@ -1922,7 +1993,460 @@ impl BrowserController {
                     Self::sync_ui_on_ui(this, true);
                 }
             }
+
+            UiCommand::ToggleDownloadsPopup => {
+                let is_open = {
+                    let ctrl = this.lock().expect("controller lock poisoned");
+                    ctrl.downloads_popup.as_ref().is_some_and(|p| p.visible)
+                };
+                if is_open {
+                    Self::close_downloads_popup_on_ui(this);
+                } else {
+                    Self::open_downloads_popup_on_ui(this);
+                }
+            }
+
+            UiCommand::CloseDownloadsPopup => {
+                Self::close_downloads_popup_on_ui(this);
+            }
+
+            UiCommand::OpenDownloads => {
+                Self::close_downloads_popup_on_ui(this);
+                let target_tab_id = {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    ctrl.downloads.mark_seen();
+                    if let Some(existing_id) = ctrl.store.find_tab_by_url_prefix(DOWNLOADS_URL) {
+                        ctrl.store.activate_tab(&existing_id);
+                        ctrl.schedule_persist_locked();
+                        existing_id
+                    } else {
+                        let tab =
+                            ctrl.store
+                                .create_tab(Some(DOWNLOADS_URL.to_string()), None, true);
+                        ctrl.schedule_persist_locked();
+                        tab.id
+                    }
+                };
+                Self::show_or_spawn_tab_on_ui(this, &target_tab_id, true);
+                Self::sync_ui_on_ui(this, true);
+            }
+
+            UiCommand::OpenDownloadsFolder => {
+                let custom_dir = {
+                    let ctrl = this.lock().expect("controller lock poisoned");
+                    ctrl.store.state.download_dir.clone()
+                };
+                open_downloads_folder(custom_dir.as_deref());
+            }
+
+            UiCommand::RevealDownload { id } => {
+                let path = {
+                    let ctrl = this.lock().expect("controller lock poisoned");
+                    ctrl.downloads
+                        .record(&id)
+                        .map(|r| std::path::PathBuf::from(&r.full_path))
+                };
+                if let Some(path) = path {
+                    reveal_in_file_manager(&path);
+                }
+            }
+
+            UiCommand::OpenDownload { id } => {
+                let path = {
+                    let ctrl = this.lock().expect("controller lock poisoned");
+                    ctrl.downloads
+                        .record(&id)
+                        .filter(|r| r.state == DownloadStatus::Complete)
+                        .map(|r| std::path::PathBuf::from(&r.full_path))
+                };
+                if let Some(path) = path {
+                    open_downloaded_file(&path);
+                }
+            }
+
+            UiCommand::PauseDownload { id } => {
+                let changed = {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    ctrl.downloads.pause(&id)
+                };
+                if changed {
+                    Self::sync_ui_on_ui(this, false);
+                }
+            }
+
+            UiCommand::ResumeDownload { id } => {
+                let changed = {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    ctrl.downloads.resume(&id)
+                };
+                if changed {
+                    Self::sync_ui_on_ui(this, false);
+                }
+            }
+
+            UiCommand::CancelDownload { id } => {
+                let changed = {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    ctrl.downloads.cancel(&id)
+                };
+                if changed {
+                    Self::sync_ui_on_ui(this, false);
+                }
+            }
+
+            UiCommand::RetryDownload { id } => {
+                let (retry_url, target_browser) = {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    let url = ctrl
+                        .downloads
+                        .record(&id)
+                        .map(|r| {
+                            if !r.original_url.is_empty() {
+                                r.original_url.clone()
+                            } else {
+                                r.url.clone()
+                            }
+                        })
+                        .filter(|u| is_safe_web_url(u));
+                    if url.is_some() {
+                        ctrl.downloads.remove_item(&id);
+                    }
+                    let browser = ctrl
+                        .store
+                        .state
+                        .active_tab_id
+                        .as_deref()
+                        .filter(|tid| {
+                            ctrl.store
+                                .tab(tid)
+                                .is_some_and(|t| t.terminal_cwd.is_none())
+                        })
+                        .and_then(|tid| ctrl.live_tabs.get(tid))
+                        .and_then(|lt| lt.browser.clone())
+                        .or_else(|| {
+                            ctrl.store
+                                .state
+                                .tabs
+                                .iter()
+                                .filter(|t| t.terminal_cwd.is_none())
+                                .find_map(|t| {
+                                    ctrl.live_tabs.get(&t.id).and_then(|lt| lt.browser.clone())
+                                })
+                        });
+                    (url, browser)
+                };
+                if let (Some(url), Some(browser)) = (retry_url, target_browser)
+                    && let Some(host) = browser.host()
+                {
+                    let cef_url = CefString::from(url.as_str());
+                    host.start_download(Some(&cef_url));
+                }
+                Self::reposition_downloads_popup_on_ui(this);
+                Self::sync_ui_on_ui(this, false);
+            }
+
+            UiCommand::RemoveDownload { id } => {
+                let changed = {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    ctrl.downloads.remove_item(&id)
+                };
+                if changed {
+                    Self::reposition_downloads_popup_on_ui(this);
+                    Self::sync_ui_on_ui(this, false);
+                }
+            }
+
+            UiCommand::ClearDownloads => {
+                let changed = {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    ctrl.downloads.clear_finished()
+                };
+                if changed {
+                    Self::reposition_downloads_popup_on_ui(this);
+                    Self::sync_ui_on_ui(this, false);
+                }
+            }
+
+            UiCommand::SetDownloadDir { path } => {
+                let changed = {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    let ok = ctrl.store.set_download_dir(path);
+                    if ok {
+                        ctrl.schedule_persist_locked();
+                    }
+                    ok
+                };
+                if changed {
+                    Self::sync_ui_on_ui(this, true);
+                }
+            }
+
+            UiCommand::ToggleAskBeforeDownload => {
+                {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    ctrl.store.toggle_ask_before_download();
+                    ctrl.schedule_persist_locked();
+                }
+                Self::sync_ui_on_ui(this, true);
+            }
         }
+    }
+
+    // ========================================================================
+    // Downloads Engine & Floating Downloads Flyout
+    // ========================================================================
+
+    pub fn on_before_download(
+        this: &Arc<Mutex<Self>>,
+        cef_id: u32,
+        url: String,
+        original_url: String,
+        suggested_name: &str,
+        mime_type: String,
+        total_bytes: i64,
+    ) -> (std::path::PathBuf, bool) {
+        let (target_path, ask_before, should_open_popup) = {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            let custom_dir = ctrl.store.state.download_dir.clone();
+            let ask_before = ctrl.store.state.ask_before_download;
+            let path = ctrl.downloads.register_before_download(
+                cef_id,
+                url,
+                original_url,
+                suggested_name,
+                mime_type,
+                total_bytes,
+                custom_dir.as_deref(),
+            );
+            let on_downloads_page = ctrl
+                .store
+                .active_tab()
+                .is_some_and(|t| t.url.starts_with(DOWNLOADS_URL));
+            (path, ask_before, !ask_before && !on_downloads_page)
+        };
+
+        if should_open_popup {
+            let mut task = ShowDownloadsPopupTask::new(this.clone());
+            post_task(ThreadId::UI, Some(&mut task));
+        } else {
+            Self::post_sync_ui(this);
+        }
+        (target_path, ask_before)
+    }
+
+    pub fn on_download_updated(
+        this: &Arc<Mutex<Self>>,
+        update: DownloadProgressUpdate,
+        callback: Option<DownloadItemCallback>,
+    ) {
+        let (should_sync, force_sync, should_reposition, open_popup_after_dialog) = {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            let effect = ctrl.downloads.apply_update(update, callback);
+            let popup_visible = ctrl.downloads_popup.as_ref().is_some_and(|p| p.visible);
+            let on_downloads_page = ctrl
+                .store
+                .active_tab()
+                .is_some_and(|t| t.url.starts_with(DOWNLOADS_URL));
+            if (popup_visible || on_downloads_page) && effect.just_completed {
+                ctrl.downloads.mark_seen();
+            }
+            let open_after_dialog = ctrl.store.state.ask_before_download
+                && !popup_visible
+                && !on_downloads_page
+                && ctrl.downloads.has_active();
+            let now = std::time::Instant::now();
+            let throttled_due = ctrl
+                .last_download_sync
+                .is_none_or(|t| now.duration_since(t) >= std::time::Duration::from_millis(120));
+            let sync = effect.state_changed || throttled_due;
+            if sync {
+                ctrl.last_download_sync = Some(now);
+            }
+            (sync, effect.state_changed, popup_visible && effect.state_changed, open_after_dialog)
+        };
+
+        if open_popup_after_dialog {
+            let mut task = ShowDownloadsPopupTask::new(this.clone());
+            post_task(ThreadId::UI, Some(&mut task));
+            return;
+        }
+        if should_reposition {
+            Self::reposition_downloads_popup_on_ui(this);
+        }
+        if force_sync {
+            Self::post_force_sync_ui(this);
+        } else if should_sync {
+            Self::post_sync_ui(this);
+        }
+    }
+
+    fn compute_downloads_popup_bounds(win_size: &Size, item_count: usize) -> Rect {
+        let margin_x = 12;
+        let top_y = TOOLBAR_HEIGHT + 6;
+        let max_w = (win_size.width - margin_x * 2).max(260);
+        let width = 392.min(max_w);
+        let desired_h = if item_count == 0 {
+            210
+        } else {
+            let rows = item_count.min(5) as i32;
+            (108 + rows * 76).min(468)
+        };
+        let max_h = (win_size.height - top_y - 16).max(160);
+        let height = desired_h.min(max_h);
+        let x = (win_size.width - width - margin_x).max(8);
+        Rect {
+            x,
+            y: top_y,
+            width,
+            height,
+        }
+    }
+
+    fn open_downloads_popup_on_ui(this: &Arc<Mutex<Self>>) {
+        let (window, existing, item_count) = {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            if ctrl.is_closing {
+                return;
+            }
+            ctrl.downloads.mark_seen();
+            let count = ctrl
+                .downloads
+                .summary(
+                    true,
+                    ctrl.store.state.download_dir.as_deref(),
+                    ctrl.store.state.ask_before_download,
+                )
+                .items
+                .len();
+            let existing = ctrl.downloads_popup.as_mut().map(|p| {
+                p.visible = true;
+                (p.overlay.clone(), p.container_panel.clone(), p.browser.clone())
+            });
+            (ctrl.window.clone(), existing, count)
+        };
+
+        let Some(window) = window else { return };
+        let win_size = window.size();
+        let bounds = Self::compute_downloads_popup_bounds(&win_size, item_count);
+
+        if let Some((overlay, container, browser)) = existing {
+            overlay.set_bounds(Some(&bounds));
+            overlay.set_visible(1);
+            container.layout();
+            if let Some(b) = browser
+                && let Some(host) = b.host()
+            {
+                host.was_hidden(0);
+            }
+            Self::sync_ui_on_ui(this, true);
+            return;
+        }
+
+        let mut container_delegate = EmptyPanelDelegate::new();
+        let Some(container_panel) = panel_create(Some(&mut container_delegate)) else {
+            return;
+        };
+        container_panel.set_background_color(CHROME_BG_COLOR);
+        let _fill = container_panel.set_to_fill_layout();
+
+        let mut client = ChromeUiClient::new(this.clone(), ChromeRole::DownloadsPopup);
+        let mut bv_delegate = DownloadsPopupViewDelegate::new();
+        let settings = BrowserSettings {
+            background_color: CHROME_BG_COLOR,
+            ..Default::default()
+        };
+        let url = CefString::from(DOWNLOADS_POPUP_URL);
+        let Some(browser_view) = browser_view_create(
+            Some(&mut client),
+            Some(&url),
+            Some(&settings),
+            None,
+            None,
+            Some(&mut bv_delegate),
+        ) else {
+            return;
+        };
+        browser_view.set_background_color(CHROME_BG_COLOR);
+
+        let mut bv_as_view = View::from(&browser_view);
+        container_panel.add_child_view(Some(&mut bv_as_view));
+
+        let mut container_as_view = View::from(&container_panel);
+        let Some(overlay) =
+            window.add_overlay_view(Some(&mut container_as_view), DockingMode::CUSTOM, 1)
+        else {
+            return;
+        };
+
+        overlay.set_bounds(Some(&bounds));
+        overlay.set_visible(1);
+        container_panel.layout();
+
+        {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            let browser = browser_view.browser();
+            ctrl.downloads_popup = Some(DownloadsPopupOverlay {
+                container_panel,
+                browser_view,
+                browser,
+                overlay,
+                visible: true,
+            });
+        }
+        Self::sync_ui_on_ui(this, true);
+    }
+
+    fn close_downloads_popup_on_ui(this: &Arc<Mutex<Self>>) {
+        let popup_info = {
+            let mut ctrl = this.lock().expect("controller lock poisoned");
+            ctrl.downloads_popup.as_mut().and_then(|p| {
+                if !p.visible {
+                    return None;
+                }
+                p.visible = false;
+                Some((p.overlay.clone(), p.browser.clone()))
+            })
+        };
+        let Some((overlay, browser)) = popup_info else {
+            return;
+        };
+        overlay.set_visible(0);
+        if let Some(b) = browser
+            && let Some(host) = b.host()
+        {
+            host.was_hidden(1);
+        }
+        Self::sync_ui_on_ui(this, false);
+    }
+
+    fn reposition_downloads_popup_on_ui(this: &Arc<Mutex<Self>>) {
+        let info = {
+            let ctrl = this.lock().expect("controller lock poisoned");
+            let Some(p) = ctrl.downloads_popup.as_ref().filter(|p| p.visible) else {
+                return;
+            };
+            let Some(win) = ctrl.window.clone() else {
+                return;
+            };
+            let count = ctrl
+                .downloads
+                .summary(
+                    true,
+                    ctrl.store.state.download_dir.as_deref(),
+                    ctrl.store.state.ask_before_download,
+                )
+                .items
+                .len();
+            (win, p.overlay.clone(), p.container_panel.clone(), count)
+        };
+        let (window, overlay, container, count) = info;
+        let win_size = window.size();
+        if win_size.width <= 0 || win_size.height <= 0 {
+            return;
+        }
+        let bounds = Self::compute_downloads_popup_bounds(&win_size, count);
+        overlay.set_bounds(Some(&bounds));
+        container.layout();
     }
 
     // ========================================================================
@@ -3254,6 +3778,18 @@ wrap_task! {
                 &self.tab_id,
                 self.playing,
             );
+        }
+    }
+}
+
+wrap_task! {
+    struct ShowDownloadsPopupTask {
+        controller: Arc<Mutex<BrowserController>>,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            BrowserController::open_downloads_popup_on_ui(&self.controller);
         }
     }
 }
