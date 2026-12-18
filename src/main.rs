@@ -1,5 +1,6 @@
 mod audio;
 mod cef_app;
+mod downloads;
 mod github;
 #[cfg(target_os = "macos")]
 mod mac;
@@ -83,6 +84,7 @@ fn print_help() {
         ("Ctrl+Shift+F", "New folder in sidebar"),
         ("Ctrl+Shift+P", "Toggle Window-in-Window Mini Deck"),
         ("Ctrl+,", "Open Settings (skins, PiP, search engine)"),
+        ("Ctrl+J", "Open Downloads manager"),
         ("Ctrl+R / F5", "Reload active tab"),
         ("Alt+Left / Alt+Right", "Back / Forward"),
         ("Ctrl+Tab", "Next tab"),

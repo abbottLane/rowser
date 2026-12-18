@@ -509,7 +509,44 @@
       </div>
     </section>
 
-    <!-- 4. Embedded Agents & Terminal -->
+    <!-- 4. Downloads -->
+    <section class="panel">
+      <div class="panel-head">
+        <span class="panel-title">Downloads</span>
+        <span class="panel-tag">Save Location &amp; Behavior</span>
+      </div>
+      <div class="panel-body">
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-label">Download Folder</span>
+            <span class="setting-desc">Files download straight here by default. Leave blank or reset to use your OS Downloads folder.</span>
+          </div>
+          <div class="setting-control">
+            <button type="button" class="action-btn cyber-btn" id="btn-open-dl-folder">Open Folder</button>
+            <button type="button" class="action-btn cyber-btn" id="btn-open-downloads">View Downloads</button>
+          </div>
+        </div>
+        <div class="search-custom-row">
+          <input type="text" id="download-dir-input" class="cyber-input" placeholder="~/Downloads" spellcheck="false" />
+          <button type="button" class="action-btn cyber-btn" id="btn-save-dl-dir">Save</button>
+          <button type="button" class="action-btn cyber-btn" id="btn-reset-dl-dir">Default</button>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-label">Ask Where to Save Each File</span>
+            <span class="setting-desc">When off, files save directly to your Downloads folder without interrupting you.</span>
+          </div>
+          <div class="setting-control">
+            <button type="button" class="toggle-btn cyber-btn" id="btn-ask-download">
+              <span class="cyber-led" id="ask-download-led"></span>
+              <span id="ask-download-text">OFF</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. Embedded Agents & Terminal -->
     <section class="panel">
       <div class="panel-head">
         <span class="panel-title">Embedded Agents &amp; Terminal</span>
@@ -571,6 +608,7 @@
           <div class="shortcut-item"><span>New Folder</span><kbd>Ctrl+Shift+F</kbd></div>
           <div class="shortcut-item"><span>Window-in-Window</span><kbd>Ctrl+Shift+P</kbd></div>
           <div class="shortcut-item"><span>Open Settings</span><kbd>Ctrl+,</kbd></div>
+          <div class="shortcut-item"><span>Downloads</span><kbd>Ctrl+J</kbd></div>
           <div class="shortcut-item"><span>Reload Tab</span><kbd>Ctrl+R / F5</kbd></div>
           <div class="shortcut-item"><span>Back / Forward</span><kbd>Alt+&#8592; / &#8594;</kbd></div>
           <div class="shortcut-item"><span>Next / Prev Tab</span><kbd>Ctrl+Tab</kbd></div>
@@ -663,7 +701,8 @@
         search_engine_template: "https://duckduckgo.com/?q={}",
         auto_pip: true,
         agent_auto_approve: false,
-        pip: { corner: "bottom-right", size: "md" }
+        pip: { corner: "bottom-right", size: "md" },
+        downloads: { download_dir: "", ask_before_download: false }
       };
 
       const elSkinsGrid = document.getElementById("skins-grid");
@@ -685,6 +724,14 @@
       const elMemoryStats = document.getElementById("memory-stats");
       const elSleepAll = document.getElementById("btn-sleep-all");
       const elSaveStatus = document.getElementById("save-status");
+      const elDownloadDirInput = document.getElementById("download-dir-input");
+      const elSaveDlDir = document.getElementById("btn-save-dl-dir");
+      const elResetDlDir = document.getElementById("btn-reset-dl-dir");
+      const elOpenDlFolder = document.getElementById("btn-open-dl-folder");
+      const elOpenDownloads = document.getElementById("btn-open-downloads");
+      const elAskDownloadBtn = document.getElementById("btn-ask-download");
+      const elAskDownloadLed = document.getElementById("ask-download-led");
+      const elAskDownloadText = document.getElementById("ask-download-text");
 
       function sendCmd(cmd) {
         if (typeof window.__rowserSend === "function") {
@@ -753,6 +800,16 @@
         if (document.activeElement !== elSearchInput) {
           elSearchInput.value = curTpl;
         }
+
+        // 4a. Downloads
+        const dl = state.downloads || {};
+        if (document.activeElement !== elDownloadDirInput) {
+          elDownloadDirInput.value = dl.download_dir || "";
+        }
+        const askDl = Boolean(dl.ask_before_download);
+        elAskDownloadBtn.classList.toggle("on", askDl);
+        elAskDownloadText.textContent = askDl ? "ON" : "OFF";
+        elAskDownloadLed.style.opacity = askDl ? "1" : "0.22";
 
         // 4b. Embedded Agents
         const agentAuto = Boolean(state.agent_auto_approve);
@@ -843,6 +900,26 @@
         if (!elSleepAll.disabled) sendCmd({ type: "suspend_inactive_tabs" });
       });
 
+      elSaveDlDir.addEventListener("click", () => {
+        sendCmd({ type: "set_download_dir", path: elDownloadDirInput.value.trim() });
+      });
+
+      elDownloadDirInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          elSaveDlDir.click();
+        }
+      });
+
+      elResetDlDir.addEventListener("click", () => {
+        elDownloadDirInput.value = "";
+        sendCmd({ type: "set_download_dir", path: "" });
+      });
+
+      elOpenDlFolder.addEventListener("click", () => sendCmd({ type: "open_downloads_folder" }));
+      elOpenDownloads.addEventListener("click", () => sendCmd({ type: "open_downloads" }));
+      elAskDownloadBtn.addEventListener("click", () => sendCmd({ type: "toggle_ask_before_download" }));
+
       window.__rowserSync = (snapshot) => {
         if (!snapshot || typeof snapshot !== "object") return;
         synced = true;
@@ -859,7 +936,8 @@
           search_engine_template: snapshot.search_engine_template || "https://duckduckgo.com/?q={}",
           auto_pip: snapshot.auto_pip !== false,
           agent_auto_approve: Boolean(snapshot.agent_auto_approve),
-          pip: snapshot.pip || { corner: "bottom-right", size: "md" }
+          pip: snapshot.pip || { corner: "bottom-right", size: "md" },
+          downloads: snapshot.downloads || { download_dir: "", ask_before_download: false }
         };
         render();
       };

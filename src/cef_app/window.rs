@@ -105,6 +105,39 @@ wrap_browser_view_delegate! {
 }
 
 wrap_browser_view_delegate! {
+    pub struct DownloadsPopupViewDelegate {}
+
+    impl ViewDelegate {
+        fn preferred_size(&self, _view: Option<&mut View>) -> Size {
+            Size {
+                width: 392,
+                height: 360,
+            }
+        }
+
+        fn minimum_size(&self, _view: Option<&mut View>) -> Size {
+            Size {
+                width: 260,
+                height: 160,
+            }
+        }
+
+        fn maximum_size(&self, _view: Option<&mut View>) -> Size {
+            Size {
+                width: 480,
+                height: 600,
+            }
+        }
+    }
+
+    impl BrowserViewDelegate {
+        fn browser_runtime_style(&self) -> RuntimeStyle {
+            RuntimeStyle::ALLOY
+        }
+    }
+}
+
+wrap_browser_view_delegate! {
     pub struct TabBrowserViewDelegate {}
 
     impl ViewDelegate {}
@@ -153,7 +186,7 @@ wrap_browser_view_delegate! {
 /// Opens a standalone, crash-proof Alloy top-level window loading `url`
 /// (used for Chromium DevTools Inspector via `remote_debugging_port`).
 pub fn open_alloy_popup_url(url: &str, title: &str, width: i32, height: i32) {
-    let mut client = super::handlers::PopupBrowserClient::new();
+    let mut client = super::handlers::PopupBrowserClient::new(None);
     let mut bv_delegate = TabBrowserViewDelegate::new();
     let settings = BrowserSettings {
         background_color: CHROME_BG_COLOR,

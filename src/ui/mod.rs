@@ -27,6 +27,10 @@ static PIP_BAR_HTML: LazyLock<Cow<'static, str>> =
     LazyLock::new(|| shortcut_labels(include_str!("pip_bar.html")));
 static SETTINGS_HTML: LazyLock<Cow<'static, str>> =
     LazyLock::new(|| shortcut_labels(include_str!("settings.html")));
+static DOWNLOADS_HTML: LazyLock<Cow<'static, str>> =
+    LazyLock::new(|| shortcut_labels(include_str!("downloads.html")));
+static DOWNLOADS_POPUP_HTML: LazyLock<Cow<'static, str>> =
+    LazyLock::new(|| shortcut_labels(include_str!("downloads_popup.html")));
 
 pub const SKIN_CSS: &str = include_str!("skin.css");
 pub const GITHUB_HTML: &str = include_str!("github.html");
@@ -78,6 +82,16 @@ pub fn resolve_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
         | "settings.html"
         | "/ui/settings.html"
         | "ui/settings.html" => Some(("text/html", SETTINGS_HTML.as_bytes())),
+        "/downloads"
+        | "downloads"
+        | "/downloads.html"
+        | "downloads.html"
+        | "/ui/downloads.html"
+        | "ui/downloads.html" => Some(("text/html", DOWNLOADS_HTML.as_bytes())),
+        "/downloads_popup.html"
+        | "downloads_popup.html"
+        | "/ui/downloads_popup.html"
+        | "ui/downloads_popup.html" => Some(("text/html", DOWNLOADS_POPUP_HTML.as_bytes())),
         "/github"
         | "github"
         | "/github.html"
