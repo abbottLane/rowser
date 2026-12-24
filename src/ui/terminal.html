@@ -15,23 +15,25 @@
     #linkPreview { position: absolute; inset: 0; padding: 8px 14px; background: var(--chassis-panel); color: var(--lcd-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
     #linkPreview:empty { display: none; }
     code, #cwd { font: 12px ui-monospace, monospace; }
-    #cwd, #access { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-    #cwd { flex: 1; }
-    #access { max-width: 42%; }
-    #agents { display: inline-flex; align-items: center; gap: 7px; color: var(--lcd-text); white-space: nowrap; }
-    #agents.connected { color: #67eeb5; border-color: #2f855a; background: #102a20; }
-    #agents.linked { color: #67eeb5; border-color: #2c5f52; }
-    #agents.paused { color: #f5cf89; border-color: #5c4b26; }
+    #cwd { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    #agentWrap { position: relative; display: inline-flex; align-items: center; }
+    #agents { display: inline-flex; align-items: center; gap: 7px; background: transparent; border: 1px solid transparent; padding: 4px 8px; color: var(--text-secondary); white-space: nowrap; }
+    #agents:hover { background: rgba(255, 255, 255, 0.06); border-color: #394657; }
+    #agents.connected { color: #d6fbe9; }
+    #agents.linked { color: #b7ebd4; }
+    #agents.paused { color: #f5cf89; }
     .agent-led { width: 8px; height: 8px; border-radius: 50%; background: #536073; flex-shrink: 0; transition: background 150ms ease, box-shadow 150ms ease; }
     #agents.connected .agent-led { background: #22e584; box-shadow: 0 0 8px rgba(34, 229, 132, 0.9), 0 0 2px #9bffc8; }
     #agents.linked .agent-led { background: #22e584; box-shadow: 0 0 6px rgba(34, 229, 132, 0.55); animation: cyber-led-pulse 1.4s ease-in-out infinite; }
     #agents.paused .agent-led { background: #f4c363; box-shadow: 0 0 6px rgba(244, 195, 99, 0.55); }
+    #agentTip { position: absolute; top: calc(100% + 6px); right: 0; z-index: 20; width: max-content; max-width: min(320px, calc(100vw - 24px)); padding: 8px 10px; border-radius: 7px; background: #151d29; border: 1px solid #394657; box-shadow: 0 8px 22px #000a; color: #b4c2d5; font-size: 11px; line-height: 1.45; white-space: pre-line; pointer-events: none; opacity: 0; transform: translateY(-2px); transition: opacity 120ms ease, transform 120ms ease; }
+    #agentWrap:hover #agentTip:not(:empty) { opacity: 1; transform: translateY(0); }
+    body:has(#options:popover-open) #agentTip { opacity: 0; }
     #agentInfo { margin-top: 10px; padding: 10px; background: #0b0f16; border-radius: 5px; overflow-wrap: anywhere; }
     #workspaceName { color: var(--lcd-text); }
     #options #agentNote { margin-bottom: 0; }
     #options #agentNote.error { color: #ffda96; }
     #options.connecting #scopes button { border-color: #397485; }
-    #access.shared { color: #67eeb5; border-color: #337459; background: #143229; }
     #prompt, code { color: var(--lcd-text); }
     #screen { flex: 1; min-height: 0; margin: 10px 4px 6px 12px; }
     button { background: #202b39; border: 1px solid #394657; border-radius: 5px; color: inherit; font: inherit; padding: 5px 9px; cursor: pointer; }
@@ -57,9 +59,10 @@
 <body>
   <header>
     <code id="prompt">&gt;_</code><span id="cwd">Starting terminal…</span>
-    <button id="agents" popovertarget="options" disabled><span id="agentLed" class="agent-led" aria-hidden="true"></span><span id="agentLabel">Connect agents</span></button>
-    <button id="access" popovertarget="options" disabled>Browser access: Off</button>
-    <button id="revoke" hidden>Stop sharing</button>
+    <span id="agentWrap">
+      <button id="agents" popovertarget="options" disabled><span id="agentLed" class="agent-led" aria-hidden="true"></span><span id="agentLabel">Off</span></button>
+      <div id="agentTip" role="tooltip"></div>
+    </span>
     <button id="restart" hidden>Start new shell</button>
   </header>
   <section id="options" popover>
@@ -87,6 +90,7 @@
       <button hidden id="herdr">Link Herdr workspace<small>All Pi and omp panes in one workspace · until disconnected</small></button>
       <button hidden id="invite">Pair agent<small>One Pi or omp process · up to 24 hours</small></button>
       <button hidden id="pause">Pause sharing · keep Herdr linked</button>
+      <button hidden id="revoke">Stop sharing</button>
       <button hidden id="unpair">Disconnect agent</button>
     </div>
   </section>

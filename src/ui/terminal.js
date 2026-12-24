@@ -69,18 +69,12 @@
   let connecting = false;
   el('options').addEventListener('beforetoggle', event => {
     agentChoice = null;
-    connecting = event.newState === 'open' && event.source === el('agents') && !permissions?.paired && !permissions?.pluginConnected;
+    connecting = false;
     if (event.newState !== 'open') return;
-    el('options').classList.toggle('connecting', connecting);
-    el('accessTitle').textContent = connecting ? 'Connect agents · Local Herdr (default)' : 'Browser access';
-    el('agentInfo').hidden = el('shareLabel').hidden = !connecting;
-    el('pi').hidden = el('scopes').hidden = connecting;
-    if (connecting) {
-      el('agentNote').classList.remove('error');
-      el('workspaceName').textContent = 'Looking for the focused workspace…';
-      el('agentNote').textContent = '';
-      send({type: 'discover'});
-    }
+    el('options').classList.remove('connecting');
+    el('accessTitle').textContent = 'Browser access';
+    el('agentInfo').hidden = el('shareLabel').hidden = true;
+    el('pi').hidden = el('scopes').hidden = false;
     el('screenshots').checked = !!permissions?.screenshots;
     const autoDefault = permissions?.scope === 'off' ? !!permissions?.defaultAutoApprove : !!permissions?.autoApprove;
     el('autoApprove').checked = autoDefault;
@@ -209,7 +203,7 @@
       el('approval').hidden = true;
       el('options').hidePopover();
       el('state').textContent = msg.exit;
-      el('agents').hidden = el('access').hidden = el('revoke').hidden = true;
+      el('agentWrap').hidden = true;
       el('restart').hidden = false;
     } else if (msg.warning) {
       el('state').textContent = msg.warning;
@@ -240,50 +234,50 @@
       el('target').textContent = msg.prompt?.url || '';
       el('description').textContent = msg.prompt?.description || '';
       el('state').textContent = !msg.ready ? 'Bridge unavailable · start a fresh terminal' :
-        msg.command && msg.command !== 'status' ? `Last request: ${msg.command}` :
-        msg.pluginConnected ? 'Rowser plugin connected' :
-        msg.scope === 'off' ? '' :
-        msg.launchedAgent ? `Starting ${msg.launchedAgent} plugin…` :
-        'Ready · run pi, omp, or rowser status';
+        msg.command && msg.command !== 'status' ? `Last request: ${msg.command}` : '';
       el('cwd').textContent = el('cwd').title = msg.cwd;
       if (connecting && msg.paired) {
         el('options').hidePopover();
         term.focus();
       }
-      el('agents').hidden = !!msg.invite;
+      el('agentWrap').hidden = false;
       el('agents').disabled = !msg.ready;
       const activeShare = msg.scope !== 'off';
       const pluginConnected = !!msg.pluginConnected;
       const hasHerdr = !!msg.herdr;
       const hasPaired = !!msg.paired;
       const agentName = msg.launchedAgent || null;
-      let statusClass = '';
-      let badgeText = 'Connect agents';
-      let badgeTitle = 'Share browser tabs with Pi or omp in a local Herdr workspace';
+      const workspaces = Array.isArray(msg.herdrWorkspaces) && msg.herdrWorkspaces.length ? msg.herdrWorkspaces : (hasHerdr ? [msg.herdr] : []);
+      const herdrDetail = workspaces.length ? `Herdr (${workspaces.join(', ')})` : 'Herdr';
       const permSummary = `${msg.label} · read${msg.screenshots ? ' · screenshots' : ''}${msg.control ? ' · control' : ''}${msg.autoApprove ? ' · auto-approve' : ''}`;
+      let statusClass = '';
+      let labelText = 'Off';
+      let tipText = 'Disconnected\nClick to configure browser access';
       if (pluginConnected) {
         statusClass = 'connected';
-        const who = hasHerdr ? `Herdr ${msg.herdr}` : hasPaired ? 'Agent' : (agentName || 'Rowser plugin');
-        badgeText = `${who} · connected`;
-        badgeTitle = `Connected to the Rowser plugin · ${permSummary}`;
+        labelText = hasHerdr ? 'Herdr' : hasPaired ? 'Agent' : (agentName || 'Rowser');
+        const detailWho = hasHerdr ? herdrDetail : hasPaired ? 'Paired agent' : (agentName || 'Rowser plugin');
+        tipText = `Connected · ${detailWho}\n${permSummary}\nClick to manage permissions`;
       } else if (activeShare && (hasPaired || agentName)) {
         statusClass = 'linked';
-        badgeText = hasHerdr ? `Herdr ${msg.herdr} · ready` : hasPaired ? 'Agent · linked' : `${agentName} · connecting`;
-        badgeTitle = `Waiting for the Rowser plugin to connect · ${permSummary}`;
-      } else if (!activeShare && hasPaired) {
+        labelText = hasHerdr ? 'Herdr' : hasPaired ? 'Agent' : agentName;
+        const detailWho = hasHerdr ? herdrDetail : hasPaired ? 'Paired agent' : agentName;
+        tipText = `Ready · ${detailWho}\n${permSummary}\nClick to manage permissions`;
+      } else if (activeShare) {
+        statusClass = 'linked';
+        labelText = 'Ready';
+        tipText = `Sharing active · ${permSummary}\nRun pi, omp, or rowser status to connect\nClick to manage permissions`;
+      } else if (hasPaired) {
         statusClass = 'paused';
-        badgeText = `${hasHerdr ? `Herdr ${msg.herdr}` : 'Agent'} · paused`;
-        badgeTitle = 'Choose a scope to resume sharing';
+        labelText = 'Paused';
+        tipText = `Paused · ${hasHerdr ? herdrDetail : 'Agent'}\nClick to resume sharing`;
       }
       el('agents').classList.toggle('connected', statusClass === 'connected');
       el('agents').classList.toggle('linked', statusClass === 'linked');
       el('agents').classList.toggle('paused', statusClass === 'paused');
-      el('agentLabel').textContent = badgeText;
-      el('agents').title = badgeTitle;
-      el('access').hidden = el('access').disabled = false;
-      el('access').textContent = (msg.scope === 'off' ? 'Browser access: ' : 'Sharing: ') + msg.label +
-        (msg.screenshots ? ' · screenshots' : '') + (msg.control ? ' · control' : '') + (msg.autoApprove ? ' · auto-approve' : '') + ' ▾';
-      el('access').classList.toggle('shared', msg.scope !== 'off');
+      el('agentLabel').textContent = labelText;
+      el('agentTip').textContent = tipText;
+      el('agents').title = tipText;
       el('revoke').hidden = msg.scope === 'off';
       el('page').hidden = !lastPage;
       el('page').querySelector('bdi').textContent = msg.title;

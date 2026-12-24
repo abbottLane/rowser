@@ -207,43 +207,45 @@ async function testTerminalLinks(page) {
 
 async function testPluginGreenLight(page) {
   await page.goto('http://fixture/terminal.html');
-  // Direct Pi session waiting for plugin handshake shows pulsing linking state.
+  // Direct Pi session waiting for plugin handshake shows pulsing linking state with minimal label.
   await page.evaluate(() => window.terminalEvent({
     scope:'workspace', label:'All web tabs', ready:true, cwd:'/tmp',
     screenshots:true, control:true, autoApprove:false, defaultAutoApprove:false,
     launchedAgent:'Pi', pluginConnected:false, shellSeen:false, piSeen:false, paired:false
   }));
-  assert.equal(await page.locator('#agentLabel').textContent(), 'Pi · connecting');
+  assert.equal(await page.locator('#agentLabel').textContent(), 'Pi');
   assert.equal(await page.locator('#agents').evaluate(e => e.classList.contains('linked')), true);
   assert.equal(await page.locator('#agents').evaluate(e => e.classList.contains('connected')), false);
 
-  // Once the Rowser plugin contacts the bridge, the solid green light turns on.
+  // Once the Rowser plugin contacts the bridge, the solid green light turns on and hover shows details.
   await page.evaluate(() => window.terminalEvent({
     scope:'workspace', label:'All web tabs', ready:true, cwd:'/tmp',
     screenshots:true, control:true, autoApprove:false, defaultAutoApprove:false,
     launchedAgent:'Pi', pluginConnected:true, shellSeen:true, piSeen:false, paired:false, command:'status'
   }));
-  assert.equal(await page.locator('#agentLabel').textContent(), 'Pi · connected');
+  assert.equal(await page.locator('#agentLabel').textContent(), 'Pi');
   assert.equal(await page.locator('#agents').evaluate(e => e.classList.contains('connected')), true);
   assert.equal(await page.locator('#agentLed').evaluate(e => getComputedStyle(e).backgroundColor), 'rgb(34, 229, 132)');
-  assert.equal(await page.locator('#state').textContent(), 'Rowser plugin connected');
+  assert.match(await page.locator('#agentTip').textContent(), /Connected · Pi/);
+  assert.match(await page.locator('#agentTip').textContent(), /All web tabs · read · screenshots · control/);
 
-  // Auto-linked Herdr workspace shows green light once connected.
+  // Auto-linked Herdr workspaces show minimal "Herdr" label with all workspaces in hover tooltip.
   await page.evaluate(() => window.terminalEvent({
     scope:'workspace', label:'All web tabs', ready:true, cwd:'/tmp',
-    screenshots:true, control:true, autoApprove:false, defaultAutoApprove:false,
-    herdr:'w9', paired:true, piSeen:true, pluginConnected:true
+    screenshots:true, control:true, autoApprove:true, defaultAutoApprove:true,
+    herdr:'w9', herdrWorkspaces:['w1', 'w9'], paired:true, piSeen:true, pluginConnected:true
   }));
-  assert.equal(await page.locator('#agentLabel').textContent(), 'Herdr w9 · connected');
+  assert.equal(await page.locator('#agentLabel').textContent(), 'Herdr');
   assert.equal(await page.locator('#agents').evaluate(e => e.classList.contains('connected')), true);
+  assert.match(await page.locator('#agentTip').textContent(), /Connected · Herdr \(w1, w9\)/);
 
-  // When paused / sharing off, light switches from green to paused amber.
+  // When paused / sharing off, light switches from green to paused amber with minimal "Paused" label.
   await page.evaluate(() => window.terminalEvent({
     scope:'off', label:'Off', ready:true, cwd:'/tmp',
     screenshots:false, control:false, autoApprove:false, defaultAutoApprove:false,
-    herdr:'w9', paired:true, piSeen:false, pluginConnected:false
+    herdr:'w9', herdrWorkspaces:['w9'], paired:true, piSeen:false, pluginConnected:false
   }));
-  assert.equal(await page.locator('#agentLabel').textContent(), 'Herdr w9 · paused');
+  assert.equal(await page.locator('#agentLabel').textContent(), 'Paused');
   assert.equal(await page.locator('#agents').evaluate(e => e.classList.contains('paused')), true);
   assert.equal(await page.locator('#agents').evaluate(e => e.classList.contains('connected')), false);
 }
