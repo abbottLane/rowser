@@ -67,7 +67,8 @@ async function resolve(link: Link | undefined, herdr: boolean) {
   }
   const route = await privateJson(link.route);
   if (ws) {
-    if (route.herdr !== ws.id || route.verifier !== createHash("sha256").update(link.token).digest("hex")) throw Error(disconnected);
+    const allowed = route.herdr === ws.id || (Array.isArray(route.herdr_workspaces) && route.herdr_workspaces.includes(ws.id));
+    if (!allowed || route.verifier !== createHash("sha256").update(link.token).digest("hex")) throw Error(disconnected);
   } else if (!(route.expires > Date.now() / 1000)) throw Error("Rowser pairing expired. Use /rowser pair.");
   return { path: address(route.endpoint), auth: `pi:${link.token}` };
 }

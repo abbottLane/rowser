@@ -98,9 +98,11 @@ fn resolve_link_in(
         return Err(DISCONNECTED);
     }
     let route = read_private_json(route_path)?;
-    if route["herdr"].as_str() != Some(ws_id)
-        || route["verifier"].as_str() != Some(verifier(token).as_str())
-    {
+    let ws_allowed = route["herdr"].as_str() == Some(ws_id)
+        || route["herdr_workspaces"]
+            .as_array()
+            .is_some_and(|list| list.iter().any(|v| v.as_str() == Some(ws_id)));
+    if !ws_allowed || route["verifier"].as_str() != Some(verifier(token).as_str()) {
         return Err(DISCONNECTED);
     }
     let endpoint = route["endpoint"].as_str().ok_or(DISCONNECTED)?;
@@ -139,6 +141,8 @@ pub struct Target {
     extensions: Vec<PathBuf>,
     workspace: Workspace,
     key: String,
+    /// All valid workspaces on this Herdr server: `(workspace_id, key)`.
+    all_workspaces: Vec<(String, String)>,
     choice: String,
     install: bool,
 }
@@ -235,10 +239,10 @@ impl Target {
         rx
     }
 
-    /// Background check for auto-connecting or re-linking the focused local Herdr workspace.
-    /// Returns `Ok(None)` when the workspace is already linked to `current_route` with matching verifier.
+    /// Background check for auto-connecting or re-linking all workspaces on the local Herdr server.
+    /// Returns `Ok(None)` when every workspace is already linked to `current_route` with matching verifier.
     pub fn discover_auto(
-        current_herdr: Option<String>,
+        current_workspaces: Vec<String>,
         current_route: PathBuf,
         current_verifier: Option<String>,
     ) -> Receiver<Result<Option<Self>>> {
@@ -253,7 +257,7 @@ impl Target {
                 let _ = tx.send(Self::lookup_if_needed(
                     socket,
                     &home,
-                    current_herdr.as_deref(),
+                    &current_workspaces,
                     &current_route,
                     current_verifier.as_deref(),
                 ));
@@ -264,27 +268,30 @@ impl Target {
     fn lookup_if_needed(
         socket: PathBuf,
         home: &Path,
-        current_herdr: Option<&str>,
+        current_workspaces: &[String],
         current_route: &Path,
         current_verifier: Option<&str>,
     ) -> Result<Option<Self>> {
         let target = Self::lookup(socket, home)?;
         if !target.install
-            && current_herdr == Some(target.workspace.workspace_id.as_str())
             && let Some(expected_verifier) = current_verifier
+            && target.all_workspaces.iter().all(|(ws_id, ws_key)| {
+                if !current_workspaces.iter().any(|w| w == ws_id) {
+                    return false;
+                }
+                let link_file = target
+                    .agent
+                    .join("rowser-herdr")
+                    .join(format!("{ws_key}.json"));
+                read_private_json(&link_file).is_ok_and(|link| {
+                    link["route"].as_str() == current_route.to_str()
+                        && link["token"]
+                            .as_str()
+                            .is_some_and(|t| valid_token(t) && verifier(t) == expected_verifier)
+                })
+            })
         {
-            let link_file = target
-                .agent
-                .join("rowser-herdr")
-                .join(format!("{}.json", target.key));
-            if let Ok(link) = read_private_json(&link_file)
-                && link["route"].as_str() == current_route.to_str()
-                && link["token"]
-                    .as_str()
-                    .is_some_and(|t| valid_token(t) && verifier(t) == expected_verifier)
-            {
-                return Ok(None);
-            }
+            return Ok(None);
         }
         Ok(Some(target))
     }
@@ -320,12 +327,27 @@ impl Target {
         }
         let list: Vec<Workspace> = serde_json::from_value(reply["result"]["workspaces"].take())
             .map_err(|_| UNAVAILABLE)?;
-        let mut focused = list.into_iter().filter(|w| w.focused);
-        let workspace = focused.next().ok_or(UNAVAILABLE)?;
-        if focused.next().is_some() || !valid_workspace(&workspace.workspace_id) {
-            return Err(UNAVAILABLE);
+        let mut all_workspaces = Vec::new();
+        let mut focused = None;
+        for w in list {
+            if !valid_workspace(&w.workspace_id) {
+                if w.focused {
+                    return Err(UNAVAILABLE);
+                }
+                continue;
+            }
+            let ws_key = key(&socket, &w.workspace_id)?;
+            if !all_workspaces.iter().any(|(id, _)| id == &w.workspace_id) && all_workspaces.len() < 64 {
+                all_workspaces.push((w.workspace_id.clone(), ws_key.clone()));
+            }
+            if w.focused {
+                if focused.is_some() {
+                    return Err(UNAVAILABLE);
+                }
+                focused = Some((w, ws_key));
+            }
         }
-        let workspace_key = key(&socket, &workspace.workspace_id)?;
+        let (workspace, workspace_key) = focused.ok_or(UNAVAILABLE)?;
         if generation != key(&socket, "")? {
             return Err(CHANGED);
         }
@@ -339,13 +361,10 @@ impl Target {
             extensions,
             workspace,
             key: workspace_key,
+            all_workspaces,
             choice: Uuid::new_v4().to_string(),
             install,
         })
-    }
-
-    pub fn workspace_id(&self) -> &str {
-        &self.workspace.workspace_id
     }
 
     pub fn description(&self) -> Value {
@@ -356,15 +375,23 @@ impl Target {
         if self.choice != choice || pairing.paired() {
             return Err(CHANGED);
         }
-        self.publish(pairing)
+        let single = vec![(self.workspace.workspace_id.clone(), self.key.clone())];
+        self.publish(pairing, single, false)
     }
 
-    /// Automatically links or refreshes the focused local Herdr workspace without requiring a manual confirmation token.
+    /// Automatically links or refreshes all workspaces on the local Herdr server so switching
+    /// workspaces or opening new agent panes stays connected without disconnecting other workspaces.
     pub fn connect_auto(self, pairing: &mut Pairing) -> Result<()> {
-        self.publish(pairing)
+        let all = self.all_workspaces.clone();
+        self.publish(pairing, all, true)
     }
 
-    fn publish(self, pairing: &mut Pairing) -> Result<()> {
+    fn publish(
+        self,
+        pairing: &mut Pairing,
+        targets: Vec<(String, String)>,
+        reuse_existing_token: bool,
+    ) -> Result<()> {
         let id = &self.workspace.workspace_id;
         if key(&self.socket, id)? != self.key {
             return Err(CHANGED);
@@ -405,19 +432,50 @@ impl Target {
                 ExtensionState::Current => unreachable!(),
             }
         }
-        // Publish the same private file each agent already checks on each request.
-        // Stage it before recording the verifier; roll back on publish failure.
-        let mut file = tempfile::NamedTempFile::new_in(&dir).map_err(|_| SAVE)?;
-        let token = Uuid::new_v4().to_string();
-        serde_json::to_writer(&mut file, &json!({"token":token,"route":pairing.path}))
+        // When adding a newly opened Herdr workspace to an already-linked server, reuse the live
+        // token so existing workspaces experience zero disruption while their link stays valid.
+        let existing_token = reuse_existing_token
+            .then(|| pairing.verifier_hash().map(str::to_owned))
+            .flatten()
+            .and_then(|expected_verifier| {
+                targets.iter().find_map(|(_, ws_key)| {
+                    let link = read_private_json(&dir.join(format!("{ws_key}.json"))).ok()?;
+                    if link["route"].as_str() != pairing.path.to_str() {
+                        return None;
+                    }
+                    let token = link["token"].as_str()?;
+                    (valid_token(token) && verifier(token) == expected_verifier)
+                        .then(|| token.to_owned())
+                })
+            });
+        let token = existing_token.unwrap_or_else(|| Uuid::new_v4().to_string());
+        let token_verifier = verifier(&token);
+        let mut staged = Vec::with_capacity(targets.len());
+        for (_, ws_key) in &targets {
+            let dest = dir.join(format!("{ws_key}.json"));
+            let already_valid = read_private_json(&dest).is_ok_and(|link| {
+                link["route"].as_str() == pairing.path.to_str()
+                    && link["token"]
+                        .as_str()
+                        .is_some_and(|t| valid_token(t) && verifier(t) == token_verifier)
+            });
+            if already_valid {
+                continue;
+            }
+            let mut file = tempfile::NamedTempFile::new_in(&dir).map_err(|_| SAVE)?;
+            serde_json::to_writer(&mut file, &json!({"token":token,"route":pairing.path}))
+                .map_err(|_| SAVE)?;
+            staged.push((file, dest));
+        }
+        let ws_ids: Vec<String> = targets.into_iter().map(|(ws_id, _)| ws_id).collect();
+        pairing
+            .link_workspaces(&token, Some(id), ws_ids)
             .map_err(|_| SAVE)?;
-        pairing.link(&token, Some(id)).map_err(|_| SAVE)?;
-        if file
-            .persist(dir.join(format!("{}.json", self.key)))
-            .is_err()
-        {
-            let _ = pairing.forget();
-            return Err(SAVE);
+        for (file, dest) in staged {
+            if file.persist(dest).is_err() {
+                let _ = pairing.forget();
+                return Err(SAVE);
+            }
         }
         Ok(())
     }
@@ -518,9 +576,33 @@ pub(super) mod tests {
         target.connect_auto(&mut pairing).unwrap();
         assert!(pairing.paired());
         assert_eq!(pairing.herdr(), Some("w9"));
+        assert_eq!(pairing.herdr_workspaces(), vec!["w2", "w9"]);
         assert_eq!(fs::read(&pi).unwrap(), EXTENSION);
+        let initial_verifier = pairing.verifier_hash().unwrap().to_owned();
 
-        // Once linked with matching route and verifier, lookup_if_needed is a no-op.
+        // Both w2 (unfocused) and w9 (focused) resolve against the same live bridge socket.
+        use std::os::unix::fs::PermissionsExt;
+        let bridge_dir = tempfile::Builder::new()
+            .prefix("rowser-")
+            .rand_bytes(8)
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .unwrap();
+        let endpoint = bridge_dir
+            .path()
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .strip_prefix("rowser-")
+            .unwrap();
+        let _ctx_sock = UnixListener::bind(bridge_dir.path().join("context")).unwrap();
+        let mut pairing = Pairing::restore(&root.join("terminal-links"), "tab", endpoint);
+        let agent_dir = root.join(".pi/agent");
+        assert!(resolve_link_in(&socket, "w2", &agent_dir).is_ok());
+        assert!(resolve_link_in(&socket, "w9", &agent_dir).is_ok());
+
+        // Switching focus between already-linked workspaces (w2 <-> w9) is a no-op.
         let server = listener.try_clone().unwrap();
         let handle = std::thread::spawn(move || {
             let (mut client, _) = server.accept().unwrap();
@@ -531,7 +613,8 @@ pub(super) mod tests {
                 client,
                 "{}",
                 json!({"id":request["id"], "result":{"type":"workspace_list","workspaces":[
-                    {"workspace_id":"w9", "focused":true,"label":"Rowser"}
+                    {"workspace_id":"w2", "focused":true},
+                    {"workspace_id":"w9", "focused":false,"label":"Rowser"}
                 ]}})
             )
             .unwrap();
@@ -539,13 +622,47 @@ pub(super) mod tests {
         let unchanged = Target::lookup_if_needed(
             socket.clone(),
             root,
-            pairing.herdr(),
+            &pairing.herdr_workspaces(),
             pairing.route(),
             pairing.verifier_hash(),
         )
         .unwrap();
         handle.join().unwrap();
         assert!(unchanged.is_none());
+
+        // Opening a brand-new workspace w10 adds w10 while reusing the token so w2 and w9 stay valid.
+        let server = listener.try_clone().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut client, _) = server.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&client).read_line(&mut line).unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            writeln!(
+                client,
+                "{}",
+                json!({"id":request["id"], "result":{"type":"workspace_list","workspaces":[
+                    {"workspace_id":"w2", "focused":false},
+                    {"workspace_id":"w9", "focused":false},
+                    {"workspace_id":"w10", "focused":true}
+                ]}})
+            )
+            .unwrap();
+        });
+        let added = Target::lookup_if_needed(
+            socket.clone(),
+            root,
+            &pairing.herdr_workspaces(),
+            pairing.route(),
+            pairing.verifier_hash(),
+        )
+        .unwrap()
+        .expect("new workspace w10 should trigger link addition");
+        handle.join().unwrap();
+        added.connect_auto(&mut pairing).unwrap();
+        assert_eq!(pairing.verifier_hash(), Some(initial_verifier.as_str()));
+        assert!(resolve_link_in(&socket, "w2", &agent_dir).is_ok());
+        assert!(resolve_link_in(&socket, "w9", &agent_dir).is_ok());
+        assert!(resolve_link_in(&socket, "w10", &agent_dir).is_ok());
 
         // If Herdr restarts (new socket inode), lookup_if_needed returns Some(target) and connect_auto re-links.
         fs::remove_file(&socket).unwrap();
@@ -568,7 +685,7 @@ pub(super) mod tests {
         let refreshed = Target::lookup_if_needed(
             socket,
             root,
-            pairing.herdr(),
+            &pairing.herdr_workspaces(),
             pairing.route(),
             pairing.verifier_hash(),
         )

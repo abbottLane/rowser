@@ -30,13 +30,18 @@ struct Record {
     verifier: String,
     expires: Option<u64>,
     herdr: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    herdr_workspaces: Vec<String>,
 }
 
 impl Record {
     fn active(&self) -> bool {
         match (&self.herdr, self.expires) {
             (None, Some(deadline)) => deadline > now(),
-            (Some(workspace), None) => valid_workspace(workspace),
+            (Some(workspace), None) => {
+                valid_workspace(workspace)
+                    && self.herdr_workspaces.iter().all(|w| valid_workspace(w))
+            }
             _ => false,
         }
     }
@@ -128,6 +133,19 @@ impl Pairing {
         self.record.as_ref()?.herdr.as_deref()
     }
 
+    pub fn herdr_workspaces(&self) -> Vec<String> {
+        let Some(record) = self.record.as_ref().filter(|r| r.active()) else {
+            return Vec::new();
+        };
+        let mut list = record.herdr_workspaces.clone();
+        if let Some(ws) = &record.herdr
+            && !list.iter().any(|w| w == ws)
+        {
+            list.push(ws.clone());
+        }
+        list
+    }
+
     pub fn route(&self) -> &Path {
         &self.path
     }
@@ -184,11 +202,22 @@ impl Pairing {
     }
 
     fn link(&mut self, token: &str, herdr: Option<&str>) -> io::Result<()> {
+        let workspaces = herdr.map(|id| vec![id.to_owned()]).unwrap_or_default();
+        self.link_workspaces(token, herdr, workspaces)
+    }
+
+    fn link_workspaces(
+        &mut self,
+        token: &str,
+        herdr: Option<&str>,
+        herdr_workspaces: Vec<String>,
+    ) -> io::Result<()> {
         let record = Record {
             endpoint: self.endpoint.clone(),
             verifier: verifier(token),
             expires: herdr.is_none().then(|| now() + 86400),
             herdr: herdr.map(str::to_owned),
+            herdr_workspaces,
         };
         self.store(&record)?;
         self.cancel();
