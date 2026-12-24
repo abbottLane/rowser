@@ -572,6 +572,7 @@ impl Session {
             "piSeen":self.pi_seen, "shellSeen":self.shell_seen, "pluginConnected":self.plugin_connected(),
             "launchedAgent":self.launched_agent.map(Agent::title),
             "paired":self.pairing.paired(),"invite":self.pairing.code(),"herdr":self.pairing.herdr(),
+            "herdrWorkspaces":self.pairing.herdr_workspaces(),
             "screenshots":self.access.screenshots,"control":self.access.control,
             "autoConnect":store.state.agent_auto_connect,
             "autoApprove":self.access.auto_approve,"defaultAutoApprove":store.state.agent_auto_approve,
