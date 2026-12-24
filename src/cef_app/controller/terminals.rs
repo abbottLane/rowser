@@ -1853,10 +1853,9 @@ impl BrowserController {
                             && session.pending.is_none()
                             && session.pairing.code().is_none()
                         {
-                            let same_ws =
-                                session.pairing.herdr() == Some(target.workspace_id());
+                            let was_paired = session.pairing.paired();
                             if target.connect_auto(&mut session.pairing).is_ok() {
-                                if !same_ws {
+                                if !was_paired {
                                     session.pi_seen = false;
                                 }
                                 session.next_refresh = now;
@@ -1879,7 +1878,7 @@ impl BrowserController {
             {
                 if HerdrTarget::socket_exists() {
                     session.auto_discovery = Some(HerdrTarget::discover_auto(
-                        session.pairing.herdr().map(str::to_owned),
+                        session.pairing.herdr_workspaces(),
                         session.pairing.route().to_path_buf(),
                         session.pairing.verifier_hash().map(str::to_owned),
                     ));
