@@ -69,7 +69,7 @@
   let connecting = false;
   el('options').addEventListener('beforetoggle', event => {
     agentChoice = null;
-    connecting = event.newState === 'open' && event.source === el('agents') && !permissions?.paired;
+    connecting = event.newState === 'open' && event.source === el('agents') && !permissions?.paired && !permissions?.pluginConnected;
     if (event.newState !== 'open') return;
     el('options').classList.toggle('connecting', connecting);
     el('accessTitle').textContent = connecting ? 'Connect agents · Local Herdr (default)' : 'Browser access';
@@ -240,7 +240,11 @@
       el('target').textContent = msg.prompt?.url || '';
       el('description').textContent = msg.prompt?.description || '';
       el('state').textContent = !msg.ready ? 'Bridge unavailable · start a fresh terminal' :
-        msg.command ? `Last request: ${msg.command}` : msg.scope === 'off' ? '' : 'Waiting for agent · run rowser status';
+        msg.command && msg.command !== 'status' ? `Last request: ${msg.command}` :
+        msg.pluginConnected ? 'Rowser plugin connected' :
+        msg.scope === 'off' ? '' :
+        msg.launchedAgent ? `Starting ${msg.launchedAgent} plugin…` :
+        'Ready · run pi, omp, or rowser status';
       el('cwd').textContent = el('cwd').title = msg.cwd;
       if (connecting && msg.paired) {
         el('options').hidePopover();
@@ -248,12 +252,34 @@
       }
       el('agents').hidden = !!msg.invite;
       el('agents').disabled = !msg.ready;
-      const link = msg.herdr ? `Herdr ${msg.herdr}` : 'Agent';
-      const state = msg.scope === 'off' ? 'paused' : msg.piSeen ? 'connected' : 'linked';
-      el('agents').textContent = msg.paired ? `${link} · ${state}` : 'Connect agents';
-      el('agents').classList.toggle('linked', !!msg.paired && msg.scope !== 'off');
-      el('agents').title = msg.paired ? (msg.scope === 'off' ? 'Choose a scope to resume sharing' :
-        `${msg.piSeen ? 'The agent has contacted this terminal' : 'Waiting for an agent request'} · ${msg.label} · read${msg.screenshots ? ' · screenshots' : ''}${msg.control ? ' · control' : ''}`) : 'Share browser tabs with Pi or omp in a local Herdr workspace';
+      const activeShare = msg.scope !== 'off';
+      const pluginConnected = !!msg.pluginConnected;
+      const hasHerdr = !!msg.herdr;
+      const hasPaired = !!msg.paired;
+      const agentName = msg.launchedAgent || null;
+      let statusClass = '';
+      let badgeText = 'Connect agents';
+      let badgeTitle = 'Share browser tabs with Pi or omp in a local Herdr workspace';
+      const permSummary = `${msg.label} · read${msg.screenshots ? ' · screenshots' : ''}${msg.control ? ' · control' : ''}${msg.autoApprove ? ' · auto-approve' : ''}`;
+      if (pluginConnected) {
+        statusClass = 'connected';
+        const who = hasHerdr ? `Herdr ${msg.herdr}` : hasPaired ? 'Agent' : (agentName || 'Rowser plugin');
+        badgeText = `${who} · connected`;
+        badgeTitle = `Connected to the Rowser plugin · ${permSummary}`;
+      } else if (activeShare && (hasPaired || agentName)) {
+        statusClass = 'linked';
+        badgeText = hasHerdr ? `Herdr ${msg.herdr} · ready` : hasPaired ? 'Agent · linked' : `${agentName} · connecting`;
+        badgeTitle = `Waiting for the Rowser plugin to connect · ${permSummary}`;
+      } else if (!activeShare && hasPaired) {
+        statusClass = 'paused';
+        badgeText = `${hasHerdr ? `Herdr ${msg.herdr}` : 'Agent'} · paused`;
+        badgeTitle = 'Choose a scope to resume sharing';
+      }
+      el('agents').classList.toggle('connected', statusClass === 'connected');
+      el('agents').classList.toggle('linked', statusClass === 'linked');
+      el('agents').classList.toggle('paused', statusClass === 'paused');
+      el('agentLabel').textContent = badgeText;
+      el('agents').title = badgeTitle;
       el('access').hidden = el('access').disabled = false;
       el('access').textContent = (msg.scope === 'off' ? 'Browser access: ' : 'Sharing: ') + msg.label +
         (msg.screenshots ? ' · screenshots' : '') + (msg.control ? ' · control' : '') + (msg.autoApprove ? ' · auto-approve' : '') + ' ▾';

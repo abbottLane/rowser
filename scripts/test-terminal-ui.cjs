@@ -109,11 +109,16 @@ async function testSidebar(page) {
       {id:'pin', url:'https://example.org', pinned:true, order:0},
       {id:'shell', title:'Terminal', url:'rowser://terminal/', terminal_cwd:'/tmp', permanent:true, pinned:true, order:5},
       {id:'gh', title:'GitHub PRs', url:'rowser://github', permanent:true, pinned:true, order:1}
-    ], active_tab_id:'shell', github:{
+    ],
+    runtime: {
+      shell: { loaded: true, is_loading: false, can_go_back: false, can_go_forward: false, agent_connected: true }
+    },
+    active_tab_id:'shell', github:{
       status:'ready', my_pr_count:6,
       ready_to_merge_count:1, reviewed_count:2, unreviewed_count:2, draft_count:1
     }
   }));
+  assert.equal(await page.locator('[data-tab-id="shell"] .agent-connected-led').count(), 1);
   const ghChips = await page.locator('[data-tab-id="gh"] .gh-chip').allTextContents();
   assert.deepEqual(ghChips, ['✓ 1 ready', '2 reviewed', '2 no review', '1 draft']);
   const cards = await page.locator('.pinned-card').evaluateAll(nodes => nodes.map(n => [n.dataset.tabId, n.offsetWidth]));
@@ -200,6 +205,49 @@ async function testTerminalLinks(page) {
   assert.equal(page.url(), 'http://fixture/terminal.html');
 }
 
+async function testPluginGreenLight(page) {
+  await page.goto('http://fixture/terminal.html');
+  // Direct Pi session waiting for plugin handshake shows pulsing linking state.
+  await page.evaluate(() => window.terminalEvent({
+    scope:'workspace', label:'All web tabs', ready:true, cwd:'/tmp',
+    screenshots:true, control:true, autoApprove:false, defaultAutoApprove:false,
+    launchedAgent:'Pi', pluginConnected:false, shellSeen:false, piSeen:false, paired:false
+  }));
+  assert.equal(await page.locator('#agentLabel').textContent(), 'Pi · connecting');
+  assert.equal(await page.locator('#agents').evaluate(e => e.classList.contains('linked')), true);
+  assert.equal(await page.locator('#agents').evaluate(e => e.classList.contains('connected')), false);
+
+  // Once the Rowser plugin contacts the bridge, the solid green light turns on.
+  await page.evaluate(() => window.terminalEvent({
+    scope:'workspace', label:'All web tabs', ready:true, cwd:'/tmp',
+    screenshots:true, control:true, autoApprove:false, defaultAutoApprove:false,
+    launchedAgent:'Pi', pluginConnected:true, shellSeen:true, piSeen:false, paired:false, command:'status'
+  }));
+  assert.equal(await page.locator('#agentLabel').textContent(), 'Pi · connected');
+  assert.equal(await page.locator('#agents').evaluate(e => e.classList.contains('connected')), true);
+  assert.equal(await page.locator('#agentLed').evaluate(e => getComputedStyle(e).backgroundColor), 'rgb(34, 229, 132)');
+  assert.equal(await page.locator('#state').textContent(), 'Rowser plugin connected');
+
+  // Auto-linked Herdr workspace shows green light once connected.
+  await page.evaluate(() => window.terminalEvent({
+    scope:'workspace', label:'All web tabs', ready:true, cwd:'/tmp',
+    screenshots:true, control:true, autoApprove:false, defaultAutoApprove:false,
+    herdr:'w9', paired:true, piSeen:true, pluginConnected:true
+  }));
+  assert.equal(await page.locator('#agentLabel').textContent(), 'Herdr w9 · connected');
+  assert.equal(await page.locator('#agents').evaluate(e => e.classList.contains('connected')), true);
+
+  // When paused / sharing off, light switches from green to paused amber.
+  await page.evaluate(() => window.terminalEvent({
+    scope:'off', label:'Off', ready:true, cwd:'/tmp',
+    screenshots:false, control:false, autoApprove:false, defaultAutoApprove:false,
+    herdr:'w9', paired:true, piSeen:false, pluginConnected:false
+  }));
+  assert.equal(await page.locator('#agentLabel').textContent(), 'Herdr w9 · paused');
+  assert.equal(await page.locator('#agents').evaluate(e => e.classList.contains('paused')), true);
+  assert.equal(await page.locator('#agents').evaluate(e => e.classList.contains('connected')), false);
+}
+
 async function testTheme(page) {
   await page.goto('http://fixture/terminal.html');
   const colors = await page.evaluate(async () => {
@@ -236,7 +284,7 @@ async function testTheme(page) {
       if (['xterm.js','addon-fit.js','addon-web-links.js','xterm.css'].includes(name)) return route.fulfill({path:`src/ui/vendor/${name}`});
       return route.abort();
     });
-    for (const test of [testPage, testEditor, testSidebar, testTerminalLinks, testTheme]) {
+    for (const test of [testPage, testEditor, testSidebar, testTerminalLinks, testPluginGreenLight, testTheme]) {
       await test(page);
       assert.deepEqual(errors, []);
       console.log(`${test.name}: ok`);

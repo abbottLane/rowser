@@ -128,6 +128,14 @@ impl Pairing {
         self.record.as_ref()?.herdr.as_deref()
     }
 
+    pub fn route(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn verifier_hash(&self) -> Option<&str> {
+        self.record.as_ref().filter(|r| r.active()).map(|r| r.verifier.as_str())
+    }
+
     pub fn paired(&self) -> bool {
         self.record.as_ref().is_some_and(Record::active)
     }

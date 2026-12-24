@@ -52,12 +52,10 @@
 - Terminal palettes track Rowser's active skin live (for Herdr to mirror the host terminal palette, set `name = "terminal"` under `[theme]` in `~/.config/herdr/config.toml` and run `herdr server reload-config`).
 
 ### Granting Browser Access to an Agent
-Sharing is **off by default** in every new terminal.
+By default (**Auto-Connect Agent Sessions** in `rowser://settings`), every new terminal or agent tab (`+ Pi`, `+ omp`, `+ Terminal`, or `Ctrl+2`) automatically shares **All web tabs** with **screenshots** and **control** enabled, and automatically links a running local **Herdr** workspace (installing/upgrading `rowser.ts` as needed). A glowing **green light** in the terminal header, sidebar tab, and Pi/omp status bar confirms when the Rowser plugin is connected.
 
-1. Open a terminal tab and click **Browser access**.
-2. Optionally enable **Capture viewport screenshots** and/or **Allow scrolling, waking tabs and requesting actions**.
-3. Pick a scope: **Last web tab** (tied to that tab + URL), **This folder** (direct members; ends if the terminal moves), or **All web tabs**.
-4. Use the `rowser` CLI (or native Pi / omp tools) from the shell. Click **Stop sharing** anytime to revoke access and cancel pending requests.
+1. Click the **Sharing** button in the terminal header anytime to narrow scope (**Last web tab**, **This folder**, or **All web tabs**) or adjust **screenshots**, **control**, and **auto-approve**.
+2. Click **Stop sharing** anytime to revoke access and pause auto-connect for that session (or toggle **Auto-Connect Agent Sessions** off in `rowser://settings` for manual opt-in).
 
 ### `rowser` CLI Reference
 

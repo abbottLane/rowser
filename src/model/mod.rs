@@ -79,6 +79,10 @@ fn default_auto_pip() -> bool {
     true
 }
 
+fn default_agent_auto_connect() -> bool {
+    true
+}
+
 fn default_pip_corner() -> String {
     DEFAULT_PIP_CORNER.to_string()
 }
@@ -185,6 +189,9 @@ pub struct WorkspaceState {
     pub pip_corner: String,
     #[serde(default = "default_pip_size")]
     pub pip_size: String,
+    /// Automatically enable browser sharing and link local Herdr workspaces when a terminal or agent opens.
+    #[serde(default = "default_agent_auto_connect")]
+    pub agent_auto_connect: bool,
     /// Skip per-action "Allow once" confirmation banners for embedded terminal/Herdr agents.
     #[serde(default)]
     pub agent_auto_approve: bool,
@@ -213,6 +220,7 @@ impl Default for WorkspaceState {
             auto_pip: true,
             pip_corner: DEFAULT_PIP_CORNER.to_string(),
             pip_size: DEFAULT_PIP_SIZE.to_string(),
+            agent_auto_connect: true,
             agent_auto_approve: false,
             layouts: Vec::new(),
             download_dir: None,
@@ -242,6 +250,8 @@ pub struct TabRuntimeInfo {
     pub is_loading: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub agent_connected: bool,
 }
 
 /// A screen or window offered in the screen-share picker.
@@ -285,6 +295,8 @@ pub struct WorkspaceSnapshot {
     pub skin: String,
     pub search_engine_template: String,
     pub auto_pip: bool,
+    #[serde(default = "default_agent_auto_connect")]
+    pub agent_auto_connect: bool,
     #[serde(default)]
     pub agent_auto_approve: bool,
     pub pip: PipState,
@@ -412,6 +424,7 @@ pub enum UiCommand {
     },
     SuspendInactiveTabs,
     ToggleAutoPip,
+    ToggleAgentAutoConnect,
     ToggleAgentAutoApprove,
     EnterPip {
         #[serde(default)]

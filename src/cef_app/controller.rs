@@ -329,16 +329,12 @@ impl BrowserController {
         let mut runtime_map: HashMap<String, TabRuntimeInfo> =
             HashMap::with_capacity(self.store.state.tabs.len());
         for tab in &self.store.state.tabs {
-            let info = self
+            let mut info = self
                 .live_tabs
                 .get(&tab.id)
                 .map(|lt| lt.runtime.clone())
-                .unwrap_or(TabRuntimeInfo {
-                    loaded: false,
-                    is_loading: false,
-                    can_go_back: false,
-                    can_go_forward: false,
-                });
+                .unwrap_or_default();
+            info.agent_connected = self.terminals.is_plugin_connected(&tab.id);
             runtime_map.insert(tab.id.clone(), info);
         }
         let status = match self.persist_worker.status_str() {
@@ -1714,6 +1710,17 @@ impl BrowserController {
                 Self::sync_ui_on_ui(this, true);
             }
 
+            UiCommand::ToggleAgentAutoConnect => {
+                {
+                    let mut ctrl = this.lock().expect("controller lock poisoned");
+                    let enabled = ctrl.store.toggle_agent_auto_connect();
+                    let auto_approve = ctrl.store.state.agent_auto_approve;
+                    ctrl.terminals.sync_auto_connect(enabled, auto_approve);
+                    ctrl.schedule_persist_locked();
+                }
+                Self::sync_ui_on_ui(this, true);
+            }
+
             UiCommand::ToggleAgentAutoApprove => {
                 {
                     let mut ctrl = this.lock().expect("controller lock poisoned");
@@ -3049,6 +3056,7 @@ impl BrowserController {
                 is_loading: true,
                 can_go_back: false,
                 can_go_forward: false,
+                agent_connected: false,
             },
         });
         drop(ctrl);
@@ -3348,6 +3356,7 @@ impl BrowserController {
                             is_loading: true,
                             can_go_back: false,
                             can_go_forward: false,
+                            agent_connected: false,
                         },
                     },
                 );

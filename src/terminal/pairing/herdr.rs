@@ -10,8 +10,16 @@ const INSTALL: &str = "Could not install the Rowser agent extension. Check rowse
 const SAVE: &str =
     "Could not save the workspace link. Check permissions on ~/.pi/agent/rowser-herdr.";
 const DISCONNECTED: &str = "Rowser Herdr workspace not connected. Click Connect agents in the Rowser terminal header and choose a sharing scope.";
+const EXTENSION_HEADER: &[u8] = b"// Rowser's per-terminal protocol, not a shell command.";
 
 type Result<T> = std::result::Result<T, &'static str>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExtensionState {
+    Current,
+    Missing,
+    Upgrade,
+}
 
 fn read_private_json(path: &Path) -> std::result::Result<Value, &'static str> {
     let meta = fs::symlink_metadata(path).map_err(|_| DISCONNECTED)?;
@@ -158,21 +166,60 @@ fn key(path: &Path, id: &str) -> Result<String> {
     )))
 }
 
-fn extension_missing(path: &Path) -> Result<bool> {
+fn extension_state(path: &Path) -> Result<ExtensionState> {
     match fs::symlink_metadata(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
-        Ok(m)
-            if m.is_file()
-                && m.len() == EXTENSION.len() as u64
-                && fs::read(path).is_ok_and(|data| data == EXTENSION) =>
-        {
-            Ok(false)
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(ExtensionState::Missing),
+        Ok(m) if m.is_file() && m.uid() == unsafe { libc::getuid() } && m.len() <= 256 * 1024 => {
+            let Ok(data) = fs::read(path) else {
+                return Err(INSTALL);
+            };
+            if data == EXTENSION {
+                Ok(ExtensionState::Current)
+            } else if data.starts_with(EXTENSION_HEADER) {
+                Ok(ExtensionState::Upgrade)
+            } else {
+                Err(INSTALL)
+            }
         }
         _ => Err(INSTALL),
     }
 }
 
 impl Target {
+    /// Silently upgrades any already-installed Rowser-managed `rowser.ts` extension copies
+    /// under `~/.pi/agent/extensions` or `~/.omp/agent/extensions` without creating new files
+    /// or overwriting user-customized copies.
+    pub fn upgrade_installed_extensions() {
+        let Some(home) = std::env::home_dir() else {
+            return;
+        };
+        Self::upgrade_installed_extensions_in(&home);
+    }
+
+    fn upgrade_installed_extensions_in(home: &Path) {
+        for dir in [
+            home.join(".pi/agent/extensions"),
+            home.join(".omp/agent/extensions"),
+        ] {
+            let path = dir.join("rowser.ts");
+            if matches!(extension_state(&path), Ok(ExtensionState::Upgrade))
+                && let Ok(mut file) = tempfile::NamedTempFile::new_in(&dir)
+                && file.write_all(EXTENSION).is_ok()
+            {
+                let _ = file.persist(&path);
+            }
+        }
+    }
+
+    pub fn socket_exists() -> bool {
+        let Some(home) = std::env::home_dir() else {
+            return false;
+        };
+        let socket = home.join(".config/herdr/herdr.sock");
+        fs::symlink_metadata(&socket)
+            .is_ok_and(|m| m.file_type().is_socket() && m.uid() == unsafe { libc::getuid() })
+    }
+
     pub fn discover() -> Receiver<Result<Self>> {
         let (tx, rx) = mpsc::channel();
         // Never wait for Herdr (or run a shell/CLI) on the browser UI thread.
@@ -186,6 +233,60 @@ impl Target {
                 let _ = tx.send(Self::lookup(socket, &home));
             });
         rx
+    }
+
+    /// Background check for auto-connecting or re-linking the focused local Herdr workspace.
+    /// Returns `Ok(None)` when the workspace is already linked to `current_route` with matching verifier.
+    pub fn discover_auto(
+        current_herdr: Option<String>,
+        current_route: PathBuf,
+        current_verifier: Option<String>,
+    ) -> Receiver<Result<Option<Self>>> {
+        let (tx, rx) = mpsc::channel();
+        let _ = std::thread::Builder::new()
+            .name("rowser-herdr-auto".into())
+            .spawn(move || {
+                let Some(home) = std::env::home_dir() else {
+                    return;
+                };
+                let socket = home.join(".config/herdr/herdr.sock");
+                let _ = tx.send(Self::lookup_if_needed(
+                    socket,
+                    &home,
+                    current_herdr.as_deref(),
+                    &current_route,
+                    current_verifier.as_deref(),
+                ));
+            });
+        rx
+    }
+
+    fn lookup_if_needed(
+        socket: PathBuf,
+        home: &Path,
+        current_herdr: Option<&str>,
+        current_route: &Path,
+        current_verifier: Option<&str>,
+    ) -> Result<Option<Self>> {
+        let target = Self::lookup(socket, home)?;
+        if !target.install
+            && current_herdr == Some(target.workspace.workspace_id.as_str())
+            && let Some(expected_verifier) = current_verifier
+        {
+            let link_file = target
+                .agent
+                .join("rowser-herdr")
+                .join(format!("{}.json", target.key));
+            if let Ok(link) = read_private_json(&link_file)
+                && link["route"].as_str() == current_route.to_str()
+                && link["token"]
+                    .as_str()
+                    .is_some_and(|t| valid_token(t) && verifier(t) == expected_verifier)
+            {
+                return Ok(None);
+            }
+        }
+        Ok(Some(target))
     }
 
     fn lookup(socket: PathBuf, home: &Path) -> Result<Self> {
@@ -230,7 +331,7 @@ impl Target {
         }
         let mut install = false;
         for dir in &extensions {
-            install |= extension_missing(&dir.join("rowser.ts"))?;
+            install |= extension_state(&dir.join("rowser.ts"))? != ExtensionState::Current;
         }
         Ok(Self {
             socket,
@@ -243,13 +344,29 @@ impl Target {
         })
     }
 
+    pub fn workspace_id(&self) -> &str {
+        &self.workspace.workspace_id
+    }
+
     pub fn description(&self) -> Value {
         json!({"choice":self.choice,"id":self.workspace.workspace_id,"label":self.workspace.label,"install":self.install})
     }
 
     pub fn connect(self, choice: &str, pairing: &mut Pairing) -> Result<()> {
+        if self.choice != choice || pairing.paired() {
+            return Err(CHANGED);
+        }
+        self.publish(pairing)
+    }
+
+    /// Automatically links or refreshes the focused local Herdr workspace without requiring a manual confirmation token.
+    pub fn connect_auto(self, pairing: &mut Pairing) -> Result<()> {
+        self.publish(pairing)
+    }
+
+    fn publish(self, pairing: &mut Pairing) -> Result<()> {
         let id = &self.workspace.workspace_id;
-        if self.choice != choice || pairing.paired() || key(&self.socket, id)? != self.key {
+        if key(&self.socket, id)? != self.key {
             return Err(CHANGED);
         }
         let dir = self.agent.join("rowser-herdr");
@@ -264,7 +381,8 @@ impl Target {
         }
         for extensions in &self.extensions {
             let extension = extensions.join("rowser.ts");
-            if !extension_missing(&extension)? {
+            let state = extension_state(&extension)?;
+            if state == ExtensionState::Current {
                 continue;
             }
             if !self.install {
@@ -277,7 +395,15 @@ impl Target {
                 .map_err(|_| INSTALL)?;
             let mut file = tempfile::NamedTempFile::new_in(extensions).map_err(|_| INSTALL)?;
             file.write_all(EXTENSION).map_err(|_| INSTALL)?;
-            file.persist_noclobber(extension).map_err(|_| INSTALL)?;
+            match state {
+                ExtensionState::Missing => {
+                    file.persist_noclobber(extension).map_err(|_| INSTALL)?;
+                }
+                ExtensionState::Upgrade => {
+                    file.persist(extension).map_err(|_| INSTALL)?;
+                }
+                ExtensionState::Current => unreachable!(),
+            }
         }
         // Publish the same private file each agent already checks on each request.
         // Stage it before recording the verifier; roll back on publish failure.
@@ -372,5 +498,84 @@ pub(super) mod tests {
         assert_eq!(fs::read(&omp).unwrap(), EXTENSION);
         assert_eq!(fs::read(&pi).unwrap(), EXTENSION);
         assert_eq!(focused(root, &listener).description()["install"], false);
+    }
+
+    #[test]
+    fn auto_connect_upgrades_bundled_extension_and_skips_when_already_linked() {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let root = root.path();
+        let socket = root.join("herdr.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let mut pairing = Pairing::restore(&root.join("terminal-links"), "tab", "test");
+
+        // Pre-populate an older Rowser-managed extension; it should be upgraded in place.
+        let pi = root.join(".pi/agent/extensions/rowser.ts");
+        fs::create_dir_all(pi.parent().unwrap()).unwrap();
+        fs::write(&pi, b"// Rowser's per-terminal protocol, not a shell command.\n// old\n").unwrap();
+
+        let target = focused(root, &listener);
+        assert_eq!(target.description()["install"], true);
+        target.connect_auto(&mut pairing).unwrap();
+        assert!(pairing.paired());
+        assert_eq!(pairing.herdr(), Some("w9"));
+        assert_eq!(fs::read(&pi).unwrap(), EXTENSION);
+
+        // Once linked with matching route and verifier, lookup_if_needed is a no-op.
+        let server = listener.try_clone().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut client, _) = server.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&client).read_line(&mut line).unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            writeln!(
+                client,
+                "{}",
+                json!({"id":request["id"], "result":{"type":"workspace_list","workspaces":[
+                    {"workspace_id":"w9", "focused":true,"label":"Rowser"}
+                ]}})
+            )
+            .unwrap();
+        });
+        let unchanged = Target::lookup_if_needed(
+            socket.clone(),
+            root,
+            pairing.herdr(),
+            pairing.route(),
+            pairing.verifier_hash(),
+        )
+        .unwrap();
+        handle.join().unwrap();
+        assert!(unchanged.is_none());
+
+        // If Herdr restarts (new socket inode), lookup_if_needed returns Some(target) and connect_auto re-links.
+        fs::remove_file(&socket).unwrap();
+        let replacement = UnixListener::bind(&socket).unwrap();
+        let server = replacement.try_clone().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut client, _) = server.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&client).read_line(&mut line).unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            writeln!(
+                client,
+                "{}",
+                json!({"id":request["id"], "result":{"type":"workspace_list","workspaces":[
+                    {"workspace_id":"w12", "focused":true,"label":"Next"}
+                ]}})
+            )
+            .unwrap();
+        });
+        let refreshed = Target::lookup_if_needed(
+            socket,
+            root,
+            pairing.herdr(),
+            pairing.route(),
+            pairing.verifier_hash(),
+        )
+        .unwrap()
+        .expect("restarted Herdr should require re-linking");
+        handle.join().unwrap();
+        refreshed.connect_auto(&mut pairing).unwrap();
+        assert_eq!(pairing.herdr(), Some("w12"));
     }
 }

@@ -550,9 +550,21 @@
     <section class="panel">
       <div class="panel-head">
         <span class="panel-title">Embedded Agents &amp; Terminal</span>
-        <span class="panel-tag">Herdr · Pi · Shell CLI</span>
+        <span class="panel-tag">Herdr · Pi · omp · Shell CLI</span>
       </div>
       <div class="panel-body">
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-label">Auto-Connect Agent Sessions</span>
+            <span class="setting-desc">Automatically share browser tabs (with screenshots &amp; control) and link local Herdr workspaces whenever an agent or terminal window opens.</span>
+          </div>
+          <div class="setting-control">
+            <button type="button" class="toggle-btn cyber-btn" id="btn-agent-auto-connect">
+              <span class="cyber-led" id="agent-auto-connect-led"></span>
+              <span id="agent-auto-connect-text">ON</span>
+            </button>
+          </div>
+        </div>
         <div class="setting-row">
           <div class="setting-info">
             <span class="setting-label">Auto-Approve Agent Actions</span>
@@ -700,6 +712,7 @@
         skin: "neon-deck",
         search_engine_template: "https://duckduckgo.com/?q={}",
         auto_pip: true,
+        agent_auto_connect: true,
         agent_auto_approve: false,
         pip: { corner: "bottom-right", size: "md" },
         downloads: { download_dir: "", ask_before_download: false }
@@ -713,6 +726,9 @@
       const elAutoPipBtn = document.getElementById("btn-auto-pip");
       const elAutoPipLed = document.getElementById("auto-pip-led");
       const elAutoPipText = document.getElementById("auto-pip-text");
+      const elAgentAutoConnectBtn = document.getElementById("btn-agent-auto-connect");
+      const elAgentAutoConnectLed = document.getElementById("agent-auto-connect-led");
+      const elAgentAutoConnectText = document.getElementById("agent-auto-connect-text");
       const elAgentAutoBtn = document.getElementById("btn-agent-auto-approve");
       const elAgentAutoLed = document.getElementById("agent-auto-approve-led");
       const elAgentAutoText = document.getElementById("agent-auto-approve-text");
@@ -812,6 +828,11 @@
         elAskDownloadLed.style.opacity = askDl ? "1" : "0.22";
 
         // 4b. Embedded Agents
+        const agentAutoConnect = state.agent_auto_connect !== false;
+        elAgentAutoConnectBtn.classList.toggle("on", agentAutoConnect);
+        elAgentAutoConnectText.textContent = agentAutoConnect ? "ON" : "OFF";
+        elAgentAutoConnectLed.style.opacity = agentAutoConnect ? "1" : "0.22";
+
         const agentAuto = Boolean(state.agent_auto_approve);
         elAgentAutoBtn.classList.toggle("on", agentAuto);
         elAgentAutoText.textContent = agentAuto ? "ON" : "OFF";
@@ -858,6 +879,7 @@
 
       elToggleSidebar.addEventListener("click", () => sendCmd({ type: "toggle_sidebar" }));
       elAutoPipBtn.addEventListener("click", () => sendCmd({ type: "toggle_auto_pip" }));
+      elAgentAutoConnectBtn.addEventListener("click", () => sendCmd({ type: "toggle_agent_auto_connect" }));
       elAgentAutoBtn.addEventListener("click", () => sendCmd({ type: "toggle_agent_auto_approve" }));
 
       elCornerGroup.addEventListener("click", (e) => {
@@ -935,6 +957,7 @@
           skin: snapshot.skin || "neon-deck",
           search_engine_template: snapshot.search_engine_template || "https://duckduckgo.com/?q={}",
           auto_pip: snapshot.auto_pip !== false,
+          agent_auto_connect: snapshot.agent_auto_connect !== false,
           agent_auto_approve: Boolean(snapshot.agent_auto_approve),
           pip: snapshot.pip || { corner: "bottom-right", size: "md" },
           downloads: snapshot.downloads || { download_dir: "", ask_before_download: false }
