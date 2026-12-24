@@ -113,9 +113,21 @@ export default function rowser(pi: ExtensionAPI) {
   const herdr = process.env.HERDR_ENV === "1";
   let link: Link | undefined;
   let registered = false;
+  let reconnectTimer: ReturnType<typeof setInterval> | undefined;
   async function request(query: Query, signal?: AbortSignal) {
     const { path, auth } = await resolve(link, herdr);
     return exchange(path, auth, query, signal);
+  }
+
+  function statusDot(ctx: ExtensionContext, state: "connected" | "paused" | "offline") {
+    const theme = (ctx.ui as { theme?: { fg?: (color: string, text: string) => string } }).theme;
+    const glyph = state === "connected" ? "●" : "○";
+    const color = state === "connected" ? "success" : state === "paused" ? "warning" : "error";
+    const ansi = state === "connected" ? "\x1b[32m" : state === "paused" ? "\x1b[33m" : "\x1b[31m";
+    try {
+      if (typeof theme?.fg === "function") return theme.fg(color, glyph);
+    } catch { /* fall back to ANSI */ }
+    return `${ansi}${glyph}\x1b[39m`;
   }
 
   // Only bounded, typed permission metadata goes into the prompt. Never attach
@@ -126,18 +138,44 @@ export default function rowser(pi: ExtensionAPI) {
     if (!scope || !Number.isSafeInteger(data.shared_tabs) || data.shared_tabs < 0) throw Error(disconnected);
     const description = scope === "off" ? "Connected · sharing off" :
       `${data.shared_tabs} shared · ${scope} · read${data.screenshots === true ? " · screenshots" : ""}${data.control === true ? " · control" : ""}${data.auto_approve === true ? " · auto-approve" : ""}`;
-    if (ctx.hasUI) ctx.ui.setStatus("rowser", `Rowser: ${description}`);
+    if (ctx.hasUI) {
+      const dot = statusDot(ctx, scope === "off" ? "paused" : "connected");
+      ctx.ui.setStatus("rowser", `${dot} Rowser: ${description}`);
+    }
     return description;
+  }
+
+  function ensureReconnect(ctx: ExtensionContext) {
+    if (!ctx.hasUI || reconnectTimer) return;
+    let probing = false;
+    reconnectTimer = setInterval(async () => {
+      if (probing) return;
+      probing = true;
+      try {
+        await permissions(ctx);
+      } finally {
+        probing = false;
+      }
+    }, 3000);
+    reconnectTimer.unref?.();
   }
 
   async function permissions(ctx: ExtensionContext) {
     try {
       const summary = await status(ctx);
+      if (reconnectTimer && !summary.endsWith("sharing off")) {
+        clearInterval(reconnectTimer);
+        reconnectTimer = undefined;
+      }
       return summary.endsWith("sharing off") ? "Connected, no pages shared. The user can choose a scope in the terminal's Browser access menu." :
         `${summary}. Only listed permissions are enabled. ${summary.includes("auto-approve") ? "Auto-approve is on: actions run immediately without confirmation prompts." : "Control permits scrolling and waking tabs; opening tabs, folder edits, clicks, typing, keys, navigation and reload require approval."}`;
     } catch (error) {
       const busy = error instanceof Error && error.name === "AbortError";
-      if (ctx.hasUI) ctx.ui.setStatus("rowser", busy ? "Rowser busy · /rowser" : "Rowser offline · /rowser pair");
+      if (ctx.hasUI) {
+        const dot = statusDot(ctx, busy ? "paused" : "offline");
+        ctx.ui.setStatus("rowser", busy ? `${dot} Rowser busy · /rowser` : `${dot} Rowser offline · /rowser pair`);
+        ensureReconnect(ctx);
+      }
       if (busy) return "Status unavailable. Check rowser_status before using browser tools.";
       return herdr ? "Rowser disconnected. Open the linked terminal, or use Browser access → Link Herdr workspace and /rowser pair." : disconnected;
     }
@@ -277,7 +315,17 @@ export default function rowser(pi: ExtensionAPI) {
 
   if (herdr || process.env.ROWSER_SOCKET) register();
   pi.on("session_start", async (_event, ctx) => {
-    if (registered && ctx.hasUI) await permissions(ctx);
+    if (!registered || !ctx.hasUI) return;
+    if (reconnectTimer) {
+      clearInterval(reconnectTimer);
+      reconnectTimer = undefined;
+    }
+    const summary = await permissions(ctx);
+    // If Rowser hasn't finished auto-linking yet (e.g. Herdr pane opened during startup),
+    // poll briefly in the background until connected with sharing enabled.
+    if (summary.startsWith("Rowser") || summary.startsWith("Connected, no pages shared") || summary.startsWith("Status unavailable")) {
+      ensureReconnect(ctx);
+    }
   });
   pi.on("before_agent_start", async (event, ctx) => {
     if (!registered) return;

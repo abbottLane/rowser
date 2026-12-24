@@ -1046,6 +1046,12 @@ impl WorkspaceStore {
         self.state.auto_pip
     }
 
+    /// Toggles automatic browser sharing and local Herdr linking when terminal/agent tabs open.
+    pub fn toggle_agent_auto_connect(&mut self) -> bool {
+        self.state.agent_auto_connect = !self.state.agent_auto_connect;
+        self.state.agent_auto_connect
+    }
+
     /// Toggles skipping per-action approval prompts for embedded terminal/Herdr agents.
     pub fn toggle_agent_auto_approve(&mut self) -> bool {
         self.state.agent_auto_approve = !self.state.agent_auto_approve;
@@ -1131,6 +1137,7 @@ impl WorkspaceStore {
             skin: self.state.skin.clone(),
             search_engine_template: self.state.search_engine_template.clone(),
             auto_pip: self.state.auto_pip,
+            agent_auto_connect: self.state.agent_auto_connect,
             agent_auto_approve: self.state.agent_auto_approve,
             pip,
             permission_prompt: None,
@@ -2091,6 +2098,7 @@ mod tests {
                 is_loading: false,
                 can_go_back: false,
                 can_go_forward: false,
+                agent_connected: false,
             },
         );
         let snap = store.snapshot(&runtime, "saved", PipState::default());
@@ -2340,5 +2348,25 @@ mod tests {
         let folder = store.create_folder("Dev".into(), None, None);
         assert!(!store.move_tab(&gh_id, Some(folder.id), None));
         assert!(store.tab(&gh_id).unwrap().folder_id.is_none());
+    }
+
+    #[test]
+    fn agent_auto_connect_defaults_true_and_toggles() {
+        let mut store = WorkspaceStore::new_default();
+        assert!(store.state.agent_auto_connect);
+        assert!(
+            store
+                .snapshot(&HashMap::new(), "saved", PipState::default())
+                .agent_auto_connect
+        );
+        assert!(!store.toggle_agent_auto_connect());
+        assert!(!store.state.agent_auto_connect);
+        assert!(store.toggle_agent_auto_connect());
+        assert!(store.state.agent_auto_connect);
+
+        // Older workspace.json without agent_auto_connect deserializes to true.
+        let legacy: WorkspaceState =
+            serde_json::from_str(r#"{"folders":[],"tabs":[]}"#).unwrap();
+        assert!(legacy.agent_auto_connect);
     }
 }

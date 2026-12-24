@@ -845,6 +845,15 @@
       opacity: 0.7;
     }
 
+    .agent-connected-led {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #22e584;
+      box-shadow: 0 0 7px rgba(34, 229, 132, 0.9);
+      flex-shrink: 0;
+    }
+
     .tab-row:hover .unloaded-dot {
       display: none;
     }
@@ -2337,6 +2346,7 @@
         const rt = state.runtime && state.runtime[tab.id];
         const isUnloaded = !isPip && rt && rt.loaded === false && !rt.is_loading;
         const title = getTabDisplayTitle(tab);
+        const isAgentConnected = Boolean(tab.terminal_cwd != null && rt && rt.agent_connected);
         const tooltip = getTabTooltip(tab, title);
         const isRenaming = Boolean(renamingTab && renamingTab.id === tab.id);
         const classes = ["tab-row"];
@@ -2347,6 +2357,7 @@
           '<div class="' + classes.join(" ") + '" draggable="' + (isRenaming ? "false" : "true") + '" data-tab-id="' + escapeHtml(tab.id) + '" data-folder-id="' + escapeHtml(tab.folder_id || "") + '" title="' + escapeHtml(tooltip) + '">' +
             renderFaviconHtml(tab) +
             renderTabTitleHtml(tab, title) +
+            (isAgentConnected ? '<span class="agent-connected-led" title="Connected to Rowser plugin"></span>' : '') +
             (isPip ? '<span class="pip-tab-badge" title="Playing in Window-in-Window — click to dock back">PIP</span>' : '') +
             (isUnloaded ? '<span class="unloaded-dot" title="Sleeping tab — click to wake"></span>' : '') +
             '<button type="button" class="tab-close-btn" data-close-tab="' + escapeHtml(tab.id) + '" title="Close tab" aria-label="Close tab">' + svgClose() + '</button>' +
@@ -2496,6 +2507,7 @@
                 ghBadgeHtml = '<span class="gh-tab-badge" title="No open PRs">0 PRs</span>';
               }
             }
+            const isAgentConnected = Boolean(tab.terminal_cwd != null && rt && rt.agent_connected);
             const pinHotkeyHtml = isPermanentGh
               ? '<kbd class="pin-hotkey">Ctrl+1</kbd>'
               : (isPermanentTerm ? '<kbd class="pin-hotkey">Ctrl+2</kbd>' : '');
@@ -2508,6 +2520,7 @@
             const mainRowHtml =
               renderFaviconHtml(tab) +
               renderTabTitleHtml(tab, title) +
+              (isAgentConnected ? '<span class="agent-connected-led" title="Connected to Rowser plugin"></span>' : '') +
               ghBadgeHtml +
               pinHotkeyHtml;
             return (

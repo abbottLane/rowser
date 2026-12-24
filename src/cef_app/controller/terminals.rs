@@ -20,6 +20,7 @@ pub(super) struct Terminals {
     pair_dir: std::path::PathBuf,
     recent: Vec<String>,
     bg_keep_awake: HashMap<String, Instant>,
+    extensions_upgraded: bool,
     ticking: bool,
 }
 
@@ -71,6 +72,31 @@ impl Terminals {
             self.bg_keep_awake.remove(id);
         }
         expired
+    }
+
+    pub(super) fn is_plugin_connected(&self, id: &str) -> bool {
+        self.sessions
+            .get(id)
+            .is_some_and(Session::plugin_connected)
+    }
+
+    pub(super) fn sync_auto_connect(&mut self, enabled: bool, auto_approve: bool) {
+        let now = Instant::now();
+        for session in self.sessions.values_mut() {
+            if enabled && !session.manual_disconnect && session.scope == Scope::Off {
+                session.scope = Scope::Workspace;
+                session.access = Access {
+                    screenshots: true,
+                    control: true,
+                    auto_approve,
+                };
+                session.next_auto_herdr = now;
+            } else if !enabled {
+                session.auto_discovery = None;
+            }
+            session.status = Value::Null;
+            session.next_refresh = now;
+        }
     }
 
     pub(super) fn sync_auto_approve(&mut self, enabled: bool) {
@@ -438,10 +464,16 @@ enum Dispatch {
 
 pub(super) struct Session {
     shell: Shell,
+    launched_agent: Option<Agent>,
     pairing: Pairing,
     discovery: Option<Receiver<Result<HerdrTarget, &'static str>>>,
+    auto_discovery: Option<Receiver<Result<Option<HerdrTarget>, &'static str>>>,
+    next_auto_herdr: Instant,
     target: Option<HerdrTarget>,
+    manual_disconnect: bool,
     pi_seen: bool,
+    shell_seen: bool,
+    last_plugin_connected: bool,
     appearance: Option<Receiver<Value>>,
     scope: Scope,
     access: Access,
@@ -506,6 +538,18 @@ fn emit(browser: &Browser, value: Value) {
 }
 
 impl Session {
+    fn plugin_connected(&self) -> bool {
+        self.scope != Scope::Off && (self.pi_seen || self.shell_seen)
+    }
+
+    fn default_access(auto_approve: bool) -> Access {
+        Access {
+            screenshots: true,
+            control: true,
+            auto_approve,
+        }
+    }
+
     fn refresh(&mut self, store: &WorkspaceStore, id: &str, last: Option<&str>) -> Option<Value> {
         let page = last.and_then(|id| store.tab(id)).filter(|t| is_web(&t.url));
         let tab = store.tab(id)?;
@@ -525,8 +569,11 @@ impl Session {
         });
         let status = json!({"scope":scope, "label":label, "cwd":tab.terminal_cwd, "skin":store.state.skin,
             "ready":self.shell.bridge_ready(), "command":self.last_command, "prompt":prompt,
-            "piSeen":self.pi_seen,"paired":self.pairing.paired(),"invite":self.pairing.code(),"herdr":self.pairing.herdr(),
+            "piSeen":self.pi_seen, "shellSeen":self.shell_seen, "pluginConnected":self.plugin_connected(),
+            "launchedAgent":self.launched_agent.map(Agent::title),
+            "paired":self.pairing.paired(),"invite":self.pairing.code(),"herdr":self.pairing.herdr(),
             "screenshots":self.access.screenshots,"control":self.access.control,
+            "autoConnect":store.state.agent_auto_connect,
             "autoApprove":self.access.auto_approve,"defaultAutoApprove":store.state.agent_auto_approve,
             "folder":tab.folder_id.is_some(), "page":page.map(|p| &p.id),
             "title":page.map(Tab::display_title), "url":page.map(|p| &p.url)});
@@ -570,9 +617,9 @@ impl Session {
                 return None;
             }
             BridgeClient::Paired(_) => self.pi_seen = true,
-            BridgeClient::Shell => (),
+            BridgeClient::Shell => self.shell_seen = true,
         }
-        self.last_command = Some(match req.query {
+        let command_name = match req.query {
             Query::Status => "status",
             Query::Tabs => "tabs",
             Query::Recent => "recent",
@@ -594,18 +641,29 @@ impl Session {
             Query::DeleteLayout(_) => "delete_layout",
             Query::ExportLayout(_) => "export_layout",
             Query::Act(..) => "control",
-        });
-        self.audit.push_back(json!({
-            "time": unix_secs(),
-            "client": match &req.client {
-                BridgeClient::Shell => "shell",
-                BridgeClient::Paired(..) => "agent",
-                BridgeClient::Pair(..) => "pair",
-            },
-            "command": self.last_command.unwrap_or("?"),
-        }));
-        if self.audit.len() > 100 {
-            self.audit.pop_front();
+        };
+        if command_name != "status" || self.last_command.is_none() {
+            self.last_command = Some(command_name);
+        }
+        let client_name = match &req.client {
+            BridgeClient::Shell => "shell",
+            BridgeClient::Paired(..) => "agent",
+            BridgeClient::Pair(..) => "pair",
+        };
+        let dup_status = command_name == "status"
+            && self
+                .audit
+                .back()
+                .is_some_and(|e| e["command"] == "status" && e["client"] == client_name);
+        if !dup_status {
+            self.audit.push_back(json!({
+                "time": unix_secs(),
+                "client": client_name,
+                "command": command_name,
+            }));
+            if self.audit.len() > 100 {
+                self.audit.pop_front();
+            }
         }
         if matches!(req.query, Query::Status) {
             let _ = req
@@ -1372,21 +1430,37 @@ impl BrowserController {
         let folder = tab.folder_id.clone();
         let mut event = None;
         if let Command::Open { cols, rows } = cmd {
+            if !ctrl.terminals.extensions_upgraded {
+                ctrl.terminals.extensions_upgraded = true;
+                HerdrTarget::upgrade_installed_extensions();
+            }
+            let auto_connect = ctrl.store.state.agent_auto_connect;
+            let auto_approve = ctrl.store.state.agent_auto_approve;
+            let (initial_scope, initial_access) = if auto_connect {
+                (Scope::Workspace, Session::default_access(auto_approve))
+            } else {
+                (Scope::Off, Access::default())
+            };
+            let now = Instant::now();
             if let Some(s) = ctrl.terminals.sessions.get_mut(id) {
                 s.waiting = false;
                 s.discovery = None;
+                s.auto_discovery = None;
+                s.next_auto_herdr = now;
                 s.target = None;
+                s.manual_disconnect = false;
                 s.pi_seen = false;
+                s.shell_seen = false;
                 s.shell.resize(cols, rows);
                 s.appearance = Some(appearance::load());
-                s.scope = Scope::Off;
+                s.scope = initial_scope;
                 s.pairing.cancel();
-                s.access = Access::default();
+                s.access = initial_access;
                 s.last_command = None;
                 s.elements.clear();
                 s.pending = None;
                 s.status = Value::Null;
-                s.next_refresh = Instant::now();
+                s.next_refresh = now;
             } else {
                 let agent = ctrl.terminals.launch_agent.remove(id);
                 let shell = match Shell::start(cwd.as_ref(), cols, rows, agent) {
@@ -1402,19 +1476,25 @@ impl BrowserController {
                     id.into(),
                     Session {
                         shell,
+                        launched_agent: agent,
                         pairing,
                         discovery: None,
+                        auto_discovery: None,
+                        next_auto_herdr: now,
                         target: None,
+                        manual_disconnect: false,
                         pi_seen: false,
+                        shell_seen: false,
+                        last_plugin_connected: false,
                         appearance: Some(appearance::load()),
-                        scope: Scope::Off,
-                        access: Access::default(),
+                        scope: initial_scope,
+                        access: initial_access,
                         last_command: None,
                         elements: HashMap::new(),
                         audit: VecDeque::new(),
                         pending: None,
                         waiting: false,
-                        next_refresh: Instant::now(),
+                        next_refresh: now,
                         status: Value::Null,
                     },
                 );
@@ -1442,15 +1522,19 @@ impl BrowserController {
             Command::Ack => s.waiting = false,
             Command::Discover if active && !s.pairing.paired() => {
                 s.target = None;
+                s.auto_discovery = None;
                 s.discovery.get_or_insert_with(HerdrTarget::discover);
             }
             Command::Invite { herdr } if active && s.scope != Scope::Off => {
                 s.target = None;
+                s.auto_discovery = None;
                 s.pairing.invite(herdr);
                 s.next_refresh = Instant::now();
             }
             Command::Unpair if active => {
                 s.target = None;
+                s.auto_discovery = None;
+                s.manual_disconnect = true;
                 s.pi_seen = false;
                 s.pending = None;
                 s.elements.clear();
@@ -1496,6 +1580,8 @@ impl BrowserController {
                 };
                 let target = s.target.take();
                 s.discovery = None;
+                s.auto_discovery = None;
+                let connecting_new_agent = agent.is_some();
                 if let Some(choice) = agent {
                     // A failed connection must not turn on even shell-only sharing.
                     let result = if requested == Scope::Off || s.pairing.code().is_some() {
@@ -1513,9 +1599,11 @@ impl BrowserController {
                 }
                 s.pending = None;
                 s.scope = requested;
-                s.pi_seen = false;
                 s.pairing.cancel();
                 s.access = if s.scope == Scope::Off {
+                    s.manual_disconnect = true;
+                    s.pi_seen = false;
+                    s.shell_seen = false;
                     let pause = scope == "pause" && s.pairing.herdr().is_some();
                     if !pause && s.pairing.forget().is_err() {
                         event = Some(
@@ -1524,6 +1612,11 @@ impl BrowserController {
                     }
                     Access::default()
                 } else {
+                    s.manual_disconnect = false;
+                    if connecting_new_agent {
+                        s.pi_seen = false;
+                    }
+                    s.next_auto_herdr = Instant::now();
                     let mut granted = access;
                     if granted.auto_approve {
                         granted.control = true;
@@ -1697,13 +1790,44 @@ impl BrowserController {
             terminals,
             live_tabs,
             console_log,
+            visible_tab_id,
             ..
         } = &mut *ctrl;
         let mut dirty = false;
+        let mut sidebar_dirty = false;
         let now = Instant::now();
         let mut buf = Vec::new();
+        // Pick at most one non-direct terminal session to auto-manage local Herdr workspace links,
+        // preferring an already Herdr-linked terminal, then the visible terminal, then any eligible one.
+        let herdr_owner: Option<String> = if store.state.agent_auto_connect {
+            let eligible = |s: &Session| {
+                s.launched_agent.is_none()
+                    && !s.manual_disconnect
+                    && s.scope != Scope::Off
+                    && s.discovery.is_none()
+                    && s.pairing.code().is_none()
+                    && s.pending.is_none()
+            };
+            terminals
+                .sessions
+                .iter()
+                .find(|(_, s)| eligible(s) && s.pairing.herdr().is_some())
+                .or_else(|| {
+                    visible_tab_id
+                        .as_deref()
+                        .and_then(|vid| terminals.sessions.get_key_value(vid))
+                        .filter(|(_, s)| eligible(s))
+                })
+                .or_else(|| terminals.sessions.iter().find(|(_, s)| eligible(s)))
+                .map(|(id, _)| id.clone())
+        } else {
+            None
+        };
         terminals.sessions.retain(|id, session| {
             let Some(browser) = live_tabs.get(id).and_then(|l| l.browser.as_ref()) else {
+                if session.last_plugin_connected {
+                    sidebar_dirty = true;
+                }
                 return false;
             };
             if let Some(rx) = session.discovery.take() {
@@ -1718,6 +1842,49 @@ impl BrowserController {
                         browser.clone(),
                         json!({"agentError":"Could not check Herdr. Try again."}),
                     )),
+                }
+            }
+            if let Some(rx) = session.auto_discovery.take() {
+                match rx.try_recv() {
+                    Ok(Ok(Some(target))) => {
+                        if store.state.agent_auto_connect
+                            && !session.manual_disconnect
+                            && session.scope != Scope::Off
+                            && session.pending.is_none()
+                            && session.pairing.code().is_none()
+                        {
+                            let same_ws =
+                                session.pairing.herdr() == Some(target.workspace_id());
+                            if target.connect_auto(&mut session.pairing).is_ok() {
+                                if !same_ws {
+                                    session.pi_seen = false;
+                                }
+                                session.next_refresh = now;
+                                session.next_auto_herdr = now + Duration::from_secs(3);
+                            } else {
+                                session.next_auto_herdr = now + Duration::from_secs(10);
+                            }
+                        }
+                    }
+                    Ok(Ok(None)) => {
+                        session.next_auto_herdr = now + Duration::from_secs(3);
+                    }
+                    Ok(Err(_)) | Err(TryRecvError::Disconnected) => {
+                        session.next_auto_herdr = now + Duration::from_secs(10);
+                    }
+                    Err(TryRecvError::Empty) => session.auto_discovery = Some(rx),
+                }
+            } else if herdr_owner.as_deref() == Some(id.as_str())
+                && now >= session.next_auto_herdr
+            {
+                if HerdrTarget::socket_exists() {
+                    session.auto_discovery = Some(HerdrTarget::discover_auto(
+                        session.pairing.herdr().map(str::to_owned),
+                        session.pairing.route().to_path_buf(),
+                        session.pairing.verifier_hash().map(str::to_owned),
+                    ));
+                } else {
+                    session.next_auto_herdr = now + Duration::from_secs(3);
                 }
             }
             if let Some(rx) = session.appearance.take() {
@@ -1756,6 +1923,11 @@ impl BrowserController {
             if let Some(capture) = session.query(store, &terminals.recent, live_tabs, console_log) {
                 captures.push(capture);
             }
+            let connected_now = session.plugin_connected();
+            if connected_now != session.last_plugin_connected {
+                session.last_plugin_connected = connected_now;
+                sidebar_dirty = true;
+            }
             // One in-flight buffer until xterm finishes parsing; large jobs backpressure through the PTY.
             match session.shell.pump((!session.waiting).then_some(&mut buf)) {
                 Ok(()) if !session.waiting && !buf.is_empty() => {
@@ -1767,6 +1939,9 @@ impl BrowserController {
                 }
                 Ok(()) => (),
                 Err(_) => {
+                    if session.last_plugin_connected {
+                        sidebar_dirty = true;
+                    }
                     events.push((browser.clone(), json!({"exit":"Shell exited"})));
                     return false;
                 }
@@ -1780,6 +1955,9 @@ impl BrowserController {
             ctrl.schedule_persist_locked();
         }
         drop(ctrl);
+        if sidebar_dirty {
+            Self::sync_ui_on_ui(this, false);
+        }
         for tab_id in expired_bg {
             Self::restore_background_tab_on_ui(this, &tab_id);
         }
